@@ -150,6 +150,10 @@ sleep 2
 [ "$(s 'cat /root/konsol-pwd')" = /etc ] || gagal "shell konsol tidak tetap (cd hilang)"
 [ "$(s 'cat /root/tombol')" = tombol-ok ] || gagal "token tombol tidak jalan"
 [ "$(docker logs "$NAMA" 2>&1 | polos | grep -c 'ssh root@vps.contoh.test')" -ge 2 ] || gagal "!info tidak tampil"
+konsol '!ukuran 120x40' 'stty size > /root/konsol-ukuran'
+sleep 2
+[ "$(s 'cat /root/konsol-ukuran')" = "40 120" ] || gagal "!ukuran tidak jalan ($(s 'cat /root/konsol-ukuran' 2>&1))"
+docker exec "$NAMA" tmux -S /tmp/vpslite/tmux.sock has-session -t vps || gagal "tmux mati sesudah !ukuran"
 
 langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"
