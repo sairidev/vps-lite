@@ -159,7 +159,13 @@ langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"
 printf 'put %s /root/sftp.txt\nls /root\n' "$KERJA/kirim.txt" > "$KERJA/sftp.batch"
 # sftp -b memaksa BatchMode=yes (tanpa sandi); sshpass butuh BatchMode=no.
-sshpass -p "$PW" sftp "${SSHO[@]}" -o BatchMode=no -P "$PORT" -b "$KERJA/sftp.batch" root@127.0.0.1 >/dev/null || gagal "sftp gagal"
+if ! sshpass -p "$PW" sftp "${SSHO[@]}" -o BatchMode=no -P "$PORT" -b "$KERJA/sftp.batch" root@127.0.0.1 >/dev/null; then
+  echo "--- diagnosa sftp ---"
+  sshpass -p "$PW" sftp -vv "${SSHO[@]}" -o BatchMode=no -P "$PORT" -b "$KERJA/sftp.batch" root@127.0.0.1 2>&1 | grep -iE 'subsystem|exit|sftp|channel .*(close|open|request)|debug1: Sending' | tail -n 25 || true
+  s 'ls -l /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/local/lib/vpslite/sftp-server 2>&1; /usr/local/lib/vpslite/sftp-server -h 2>&1 | head -n 3; echo rc=$?' || true
+  docker exec "$NAMA" sh -c 'printf "" | timeout 10 /usr/local/bin/vps-masuk -c /usr/libexec/sftp-server 2>&1 | od -c | head -n 8; echo rc=$?' || true
+  gagal "sftp gagal"
+fi
 [ "$(s 'cat /root/sftp.txt')" = halo-sftp ] || gagal "berkas sftp tidak sampai"
 
 langkah "8. tunnel SSH mati secara bawaan"
