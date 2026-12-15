@@ -1,0 +1,48 @@
+name: Mirror distro
+
+# Salin rootfs dari images.linuxcontainers.org ke rilis "rootfs" repo ini, supaya
+# server lebih cepat mengunduh (variabel egg CERMIN). Checksum dicek sebelum diunggah.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'
+
+permissions:
+  contents: write
+
+jobs:
+  salin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Unduh, cek, unggah
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VPS_HOME=/tmp/x
+          export VPS_HOME
+          # shellcheck disable=SC1091
+          . skrip/distro.sh
+          gh release view rootfs >/dev/null 2>&1 || gh release create rootfs --title "Rootfs distro" \
+            --notes "Salinan rootfs dari images.linuxcontainers.org untuk VPS Lite. Diperbarui tiap minggu."
+          idx=$(curl -fsSL --retry 3 https://images.linuxcontainers.org/meta/1.0/index-system)
+          mkdir -p out
+          for k in "${DISTRO_SEMUA[@]}"; do
+            kenali_distro "$k"
+            for a in amd64 arm64; do
+              baris=$(awk -F';' -v d="$LXC_DIST" -v r="$LXC_REL" -v a="$a" '$1==d && $2==r && $3==a && $4=="default" {l=$0} END{print l}' <<<"$idx")
+              [ -n "$baris" ] || { echo "lewati $k $a"; continue; }
+              jalur=$(cut -d';' -f6 <<<"$baris")
+              sum=$(curl -fsSL --retry 3 "https://images.linuxcontainers.org${jalur}SHA256SUMS" | awk '$2=="rootfs.tar.xz"{print $1}')
+              f="out/$k-$a.tar.xz"
+              curl -fsSL --retry 3 -o "$f" "https://images.linuxcontainers.org${jalur}rootfs.tar.xz"
+              [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sum" ] || { echo "checksum salah: $k $a"; rm -f "$f"; continue; }
+              echo "$sum  $k-$a.tar.xz" > "$f.sha256"
+              gh release upload rootfs "$f" "$f.sha256" --clobber
+              rm -f "$f" "$f.sha256"
+              echo "ok $k $a"
+            done
+          done

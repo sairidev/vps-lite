@@ -1,0 +1,20 @@
+#!/bin/bash
+# Shell masuk VPS Lite: dipakai Dropbear (SSH) dan konsol panel.
+# Tanpa argumen: shell login di dalam VPS. "-c PERINTAH": jalankan perintah (scp, rsync, sftp).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+. /opt/vpslite/lib.sh
+
+if [ "${1:-}" = "-c" ]; then
+  cmd="${2:-}"
+  case "$cmd" in
+    *sftp-server*|internal-sftp*)
+      if s=$(cari_sftp); then jalan_proot "$s"; fi
+      pilih "sftp-server belum terpasang di VPS. Pasang dulu, mis.: apt install openssh-sftp-server" \
+            "sftp-server is not installed in the VPS. Install it first, e.g.: apt install openssh-sftp-server" >&2
+      exit 1
+      ;;
+  esac
+  jalan_proot /bin/sh -c "$cmd"
+fi
+
+jalan_proot "$(shell_root)" -l

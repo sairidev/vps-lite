@@ -1,0 +1,94 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestJumlahCPU(t *testing.T) {
+	cases := []struct {
+		max  string
+		host int
+		mau  int
+	}{
+		{"max 100000", 16, 16},
+		{"200000 100000", 16, 2},
+		{"150000 100000", 16, 2},
+		{"50000 100000", 16, 1},
+		{"900000 100000", 4, 4},
+		{"", 8, 8},
+	}
+	for _, c := range cases {
+		if d := jumlahCPU(c.max, c.host); d != c.mau {
+			t.Errorf("%q host %d: dapat %d mau %d", c.max, c.host, d, c.mau)
+		}
+	}
+}
+
+func TestMeminfoMengikutiBatasPaket(t *testing.T) {
+	m := Memori{TotalKB: 1048576, PakaiKB: 300000, AnonKB: 200000, FileKB: 90000, ShmemKB: 1000}
+	s := buatMeminfo(m)
+	for _, mau := range []string{"MemTotal:        1048576 kB", "MemFree:          748576 kB", "MemAvailable:     848576 kB", "Cached:            90000 kB", "SwapTotal:             0 kB"} {
+		if !strings.Contains(s, mau+"\n") {
+			t.Errorf("tidak ada %q di\n%s", mau, s)
+		}
+	}
+}
+
+func TestMeminfoTidakNegatif(t *testing.T) {
+	s := buatMeminfo(Memori{TotalKB: 1000, PakaiKB: 5000, AnonKB: 4000})
+	if !strings.Contains(s, "MemFree:               0 kB") || !strings.Contains(s, "MemAvailable:          0 kB") {
+		t.Fatalf("%s", s)
+	}
+}
+
+func TestStatHanyaNCPU(t *testing.T) {
+	host := "cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\ncpu1 1 1 1 1 1 1 1 1 0 0\ncpu2 1 1 1 1 1 1 1 1 0 0\nintr 5\nbtime 1700000000\nprocesses 9\n"
+	s := buatStat(host, 2, StatCPU{UserJ: 100, SistemJ: 50, IdleJ: 1000})
+	baris := strings.Split(strings.TrimSpace(s), "\n")
+	if baris[0] != "cpu  100 0 50 1000 0 0 0 0 0 0" {
+		t.Errorf("baris cpu: %q", baris[0])
+	}
+	if baris[1] != "cpu0 50 0 25 500 0 0 0 0 0 0" || baris[2] != "cpu1 50 0 25 500 0 0 0 0 0 0" {
+		t.Errorf("per cpu: %q %q", baris[1], baris[2])
+	}
+	if strings.Contains(s, "cpu2") || !strings.Contains(s, "btime 1700000000\n") || !strings.Contains(s, "intr 5\n") {
+		t.Errorf("sisa salah:\n%s", s)
+	}
+}
+
+func TestCpuinfoDipotong(t *testing.T) {
+	host := "processor\t: 0\nmodel name\t: X\n\nprocessor\t: 1\nmodel name\t: X\n\nprocessor\t: 2\nmodel name\t: X\n\n"
+	s := buatCpuinfo(host, 2)
+	if strings.Count(s, "processor") != 2 || strings.Contains(s, ": 2\n") {
+		t.Fatalf("%q", s)
+	}
+}
+
+func TestHashRootDariShadow(t *testing.T) {
+	cases := []struct {
+		shadow string
+		hash   string
+		ok     bool
+	}{
+		{"root:$6$abc$def:19000:0:99999:7:::\nbin:*:1::::::\n", "$6$abc$def", true},
+		{"root:$y$j9T$abc$def:19000::::::\n", "", false},
+		{"root:*:19000::::::\n", "", false},
+		{"root::19000::::::\n", "", false},
+		{"daemon:*:1::::::\n", "", false},
+		{"root:$2b$10$abcdefghijklmnopqrstuu:1::::::\n", "$2b$10$abcdefghijklmnopqrstuu", true},
+	}
+	for _, c := range cases {
+		h, ok := hashRoot(c.shadow)
+		if h != c.hash || ok != c.ok {
+			t.Errorf("%q: dapat %q %v", c.shadow, h, ok)
+		}
+	}
+}
+
+func TestBarisPasswd(t *testing.T) {
+	s := barisPasswd("$6$a$b", 988, 988, "/home/container/rootfs/root", "/usr/local/bin/vps-masuk")
+	if s != "root:$6$a$b:988:988:VPS Lite:/home/container/rootfs/root:/usr/local/bin/vps-masuk\n" {
+		t.Fatalf("%q", s)
+	}
+}

@@ -1,0 +1,19 @@
+#!/bin/sh
+# service tiruan VPS Lite: "service NAMA AKSI" diteruskan ke systemctl VPS Lite.
+. /usr/local/lib/vpslite/umum.sh
+
+case "${1:-}" in
+  --status-all) exec /usr/local/bin/systemctl list-units --all ;;
+  ''|-h|--help) pilih "Pakai: service NAMA start|stop|restart|reload|status" "Usage: service NAME start|stop|restart|reload|status"; exit 1 ;;
+esac
+nama=$1; aksi=${2:-status}
+u=$(normal "$nama")
+if cari_unit "$u" >/dev/null || [ -r "$VR/layanan/$u.status" ]; then
+  exec /usr/local/bin/systemctl "$aksi" "$u"
+fi
+if [ -x "/etc/init.d/$nama" ]; then
+  shift
+  exec "/etc/init.d/$nama" "$@"
+fi
+galat "$nama: layanan tidak dikenal" "$nama: unrecognized service"
+exit 1

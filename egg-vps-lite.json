@@ -1,0 +1,163 @@
+{
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-16T00:00:00+00:00",
+    "name": "VPS Lite",
+    "author": "noreply@sairihost.com",
+    "description": "Sistem Linux lengkap (Debian, Ubuntu, Alpine, AlmaLinux, Rocky, Fedora, Arch, Kali, openSUSE) dengan akses root lewat SSH di port server, konsol panel seperti terminal, layanan yang nyala sendiri (systemctl), dan angka RAM/CPU sesuai paket. Berjalan sebagai container: tanpa systemd asli, Docker, atau kernel sendiri.",
+    "features": null,
+    "docker_images": {
+        "VPS Lite": "ghcr.io/sairidev/vps-lite:latest"
+    },
+    "file_denylist": [
+        ".vpslite/kunci/*"
+    ],
+    "startup": "vps-mulai",
+    "config": {
+        "files": "{}",
+        "startup": "{\n    \"done\": \"VPS Lite online\"\n}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Pasang sistem VPS Lite. Jalan di image VPS Lite sebagai root, folder server di /mnt/server.\n# Pasang ulang dari panel: sistem lama dicadangkan dulu ke .vpslite/cadangan (lihat CADANGAN_PASANG_ULANG).\nexport VPS_HOME=/mnt/server\nexec /usr/local/bin/vps-pasang --instal\n",
+            "container": "ghcr.io/sairidev/vps-lite:latest",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Sistem operasi",
+            "description": "Dipasang saat server dibuat. Mengganti nilai ini tidak mengubah sistem yang sudah terpasang: pakai tombol Reinstall di panel, atau ketik \"vps pasang-ulang <distro>\" di konsol. Sistem lama dicadangkan dulu.",
+            "env_variable": "DISTRO",
+            "default_value": "debian-13",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:debian-13,debian-12,ubuntu-26.04,ubuntu-24.04,ubuntu-22.04,alpine-3.23,alpine-3.22,almalinux-10,almalinux-9,rocky-10,rocky-9,fedora-44,fedora-43,arch,kali,opensuse-tumbleweed",
+            "field_type": "text"
+        },
+        {
+            "name": "Bahasa / Language",
+            "description": "id = Bahasa Indonesia, en = English. Untuk teks konsol, banner, dan perintah vps.",
+            "env_variable": "BAHASA",
+            "default_value": "id",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:id,en",
+            "field_type": "text"
+        },
+        {
+            "name": "Sandi root",
+            "description": "Kosongkan supaya dibuatkan sandi acak (tampil sekali di konsol). Bila diisi, sandi root diganti setiap kali nilai ini diubah. Nilai ini terlihat oleh siapa pun yang bisa membuka tab Startup; lebih aman ganti sandi lewat SSH dengan perintah passwd.",
+            "env_variable": "ROOT_PASSWORD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|min:8|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "Kunci publik SSH",
+            "description": "Opsional. Satu baris kunci publik (ssh-ed25519 AAAA...) untuk masuk tanpa sandi. Ditambahkan ke /root/.ssh/authorized_keys.",
+            "env_variable": "SSH_PUBLIC_KEY",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:2000",
+            "field_type": "text"
+        },
+        {
+            "name": "Masuk SSH dengan sandi",
+            "description": "1 = boleh, 0 = hanya kunci SSH.",
+            "env_variable": "SANDI_SSH",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Paket awal",
+            "description": "Dipasang sekali saat sistem dipasang. minimal = tanpa tambahan, dasar = nano curl wget git unzip htop, pengembang = dasar + kompiler dan Python.",
+            "env_variable": "PAKET_AWAL",
+            "default_value": "dasar",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:minimal,dasar,pengembang",
+            "field_type": "text"
+        },
+        {
+            "name": "Paket tambahan",
+            "description": "Opsional. Nama paket distro dipisah spasi (contoh: ffmpeg screen), dipasang sekali bersama paket awal.",
+            "env_variable": "PAKET_TAMBAHAN",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:200",
+            "field_type": "text"
+        },
+        {
+            "name": "Aplikasi siap pakai",
+            "description": "Opsional, dipasang sekali saat sistem dipasang. Pisahkan dengan koma: nodejs, python, php, nginx, mariadb, redis. Layanannya (nginx, mariadb, redis, php-fpm) langsung nyala sendiri. Bisa juga nanti: vps pasang <aplikasi>.",
+            "env_variable": "APLIKASI",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:100|regex:/^[a-z0-9, ]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Izinkan tunnel SSH",
+            "description": "1 = boleh port forwarding SSH (ssh -L / -R), 0 = tidak.",
+            "env_variable": "IZIN_TEROWONGAN",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Ukuran layar konsol",
+            "description": "Lebar x tinggi terminal di konsol panel (contoh 100x30). Bisa diubah sementara dengan !ukuran 80x24.",
+            "env_variable": "UKURAN_KONSOL",
+            "default_value": "100x30",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|regex:/^[0-9]{2,3}x[0-9]{1,3}$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Cadangkan sebelum pasang ulang",
+            "description": "1 = sistem lama dipindah ke .vpslite/cadangan sebelum pasang ulang (memakai disk; hapus dengan: vps cadangan hapus NAMA), 0 = langsung dihapus.",
+            "env_variable": "CADANGAN_PASANG_ULANG",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Alamat SSH (admin)",
+            "description": "Alamat yang ditampilkan di banner. Isi satu domain (ssh.contoh.com), atau peta lokasi=domain dipisah koma (kc=kc.contoh.com,jkt=jkt.contoh.com; lokasi = kode lokasi node di panel). Kosong = IP publik node dicari otomatis.",
+            "env_variable": "ALAMAT_SSH",
+            "default_value": "",
+            "user_viewable": false,
+            "user_editable": false,
+            "rules": "nullable|string|max:500",
+            "field_type": "text"
+        },
+        {
+            "name": "Mirror distro (admin)",
+            "description": "Alamat mirror image distro (berkas <distro>-<arch>.tar.xz dan .sha256). Kosong = langsung dari images.linuxcontainers.org. Bila mirror gagal, otomatis pindah ke server resmi.",
+            "env_variable": "CERMIN",
+            "default_value": "https://github.com/sairidev/vps-lite/releases/download/rootfs",
+            "user_viewable": false,
+            "user_editable": false,
+            "rules": "nullable|string|max:300",
+            "field_type": "text"
+        }
+    ]
+}

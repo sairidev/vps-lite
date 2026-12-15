@@ -1,0 +1,300 @@
+#!/bin/sh
+# Perintah bantuan VPS Lite di dalam VPS.
+. /usr/local/lib/vpslite/umum.sh
+
+bantuan() {
+  pilih "Perintah VPS Lite:
+  vps info                      alamat SSH dan cara masuk
+  vps status                    sistem, RAM, CPU, disk, layanan
+  vps sandi                     buat sandi root baru (acak)
+  vps distro                    daftar distro yang tersedia
+  vps pasang-ulang [distro]     pasang ulang sistem (sistem lama dicadangkan)
+  vps cadangan                  daftar cadangan sistem lama
+  vps cadangan hapus NAMA       hapus satu cadangan
+  vps cadangan pulihkan NAMA    kembalikan sistem dari cadangan
+  vps pasang APLIKASI...        nodejs python php nginx mariadb redis
+  vps layanan tambah NAMA [--dir FOLDER] -- PERINTAH
+                                program jalan terus & nyala lagi saat restart
+  vps layanan hapus NAMA        hentikan dan hapus layanan buatan sendiri
+  vps layanan daftar            semua layanan
+  vps layanan log NAMA [-f]     log layanan
+Layanan juga bisa diatur dengan systemctl (start, stop, enable, status) dan journalctl -u NAMA." \
+"VPS Lite commands:
+  vps info                      SSH address and how to log in
+  vps status                    system, RAM, CPU, disk, services
+  vps password                  make a new random root password
+  vps distro                    list available distros
+  vps reinstall [distro]        reinstall the system (old system is backed up)
+  vps backup                    list backups of old systems
+  vps backup delete NAME        delete one backup
+  vps backup restore NAME       restore the system from a backup
+  vps install APP...            nodejs python php nginx mariadb redis
+  vps service add NAME [--dir FOLDER] -- COMMAND
+                                program that keeps running & starts again on restart
+  vps service remove NAME       stop and remove your own service
+  vps service list              all services
+  vps service log NAME [-f]     service log
+Services can also be managed with systemctl (start, stop, enable, status) and journalctl -u NAME."
+}
+
+perlu_pengelola() {
+  pengelola_hidup && return 0
+  galat "Pengelola VPS Lite belum jalan. Coba lagi sesudah server selesai menyala." "The VPS Lite manager is not running yet. Try again after the server has started."
+  exit 1
+}
+
+cmd_info() {
+  if [ -r "$VR/info.txt" ]; then cat "$VR/info.txt"; else pilih "Info belum siap." "Info is not ready yet."; fi
+}
+
+cmd_status() {
+  _os="?"; [ -r /etc/os-release ] && _os=$(. /etc/os-release; echo "${PRETTY_NAME:-$NAME}")
+  _tot=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
+  _sedia=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+  _cpu=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+  _disk=$(timeout 20 du -sxh / 2>/dev/null | cut -f1)
+  _mulai=$(cat "$VR/mulai" 2>/dev/null); _now=$(date +%s); _up=""
+  if [ -n "$_mulai" ]; then
+    _s=$((_now - _mulai)); _up="$((_s / 86400))d $((_s % 86400 / 3600))h $((_s % 3600 / 60))m"
+  fi
+  _akt=0; _gagal=0
+  for _f in "$VR"/layanan/*.status; do
+    [ -f "$_f" ] || continue
+    case "$(sed -n 's/^keadaan=//p' "$_f")" in active) _akt=$((_akt + 1)) ;; failed) _gagal=$((_gagal + 1)) ;; esac
+  done
+  pilih "Sistem   : $_os
+RAM      : $((_tot - _sedia)) MB terpakai dari $_tot MB
+CPU      : ${_cpu:-?} inti
+Disk     : ${_disk:-?} terpakai
+Menyala  : ${_up:-?}
+Layanan  : $_akt jalan, $_gagal gagal  (vps layanan daftar)" \
+"System   : $_os
+RAM      : $((_tot - _sedia)) MB used of $_tot MB
+CPU      : ${_cpu:-?} cores
+Disk     : ${_disk:-?} used
+Uptime   : ${_up:-?}
+Services : $_akt running, $_gagal failed  (vps service list)"
+}
+
+cmd_sandi() {
+  perlu_pengelola
+  _pw=$(minta sandi) || { galat "Gagal membuat sandi." "Could not make a password."; exit 1; }
+  pilih "Sandi root baru: $_pw
+Catat sekarang; sandi ini tidak ditampilkan lagi. Berlaku untuk SSH dalam 2-3 detik." \
+        "New root password: $_pw
+Write it down now; it will not be shown again. It works for SSH within 2-3 seconds."
+}
+
+cmd_distro() {
+  if [ -r "$VR/distro.txt" ]; then cat "$VR/distro.txt"; fi
+  pilih "Pasang ulang: vps pasang-ulang NAMA" "Reinstall: vps reinstall NAME"
+}
+
+konfirmasi() {
+  printf '%s ' "$(pilih "Ketik YA lalu Enter untuk lanjut:" "Type YES and press Enter to continue:")"
+  read -r _j || return 1
+  case "$_j" in YA|ya|Ya|YES|yes|Yes|y|Y) return 0 ;; esac
+  pilih "Dibatalkan." "Cancelled."
+  return 1
+}
+
+cmd_pasang_ulang() {
+  perlu_pengelola
+  _t=${1:-$(cat "$VR/distro-sekarang" 2>/dev/null)}
+  pilih "Pasang ulang ke $_t: sistem sekarang dipindah ke cadangan (memakai disk), lalu sistem baru dipasang.
+Server akan menyambung ulang; SSH terputus 1-5 menit." \
+        "Reinstall to $_t: the current system is moved to a backup (uses disk), then a new system is installed.
+The server reconnects; SSH drops for 1-5 minutes."
+  konfirmasi || exit 1
+  minta pasang-ulang "$_t"
+}
+
+cmd_cadangan() {
+  perlu_pengelola
+  case "${1:-daftar}" in
+    daftar|list|'') minta cadangan-daftar ;;
+    hapus|delete|rm) [ -n "${2:-}" ] || { galat "Nama cadangan belum diisi." "Backup name missing."; exit 1; }; minta cadangan-hapus "$2" ;;
+    pulihkan|restore)
+      [ -n "${2:-}" ] || { galat "Nama cadangan belum diisi." "Backup name missing."; exit 1; }
+      pilih "Sistem sekarang dicadangkan, lalu diganti dengan $2." "The current system is backed up, then replaced with $2."
+      konfirmasi || exit 1
+      minta pulihkan "$2" ;;
+    *) bantuan; exit 1 ;;
+  esac
+}
+
+pengelola_paket() {
+  if command -v apt-get >/dev/null 2>&1; then echo apt
+  elif command -v apk >/dev/null 2>&1; then echo apk
+  elif command -v dnf >/dev/null 2>&1; then echo dnf
+  elif command -v pacman >/dev/null 2>&1; then echo pacman
+  elif command -v zypper >/dev/null 2>&1; then echo zypper
+  fi
+}
+
+pasang_pk() { # pasang_pk PAKET... (pengelola paket distro)
+  case "$MGR" in
+    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; } ;;
+    apk) apk add --no-cache "$@" ;;
+    dnf) dnf install -y "$@" ;;
+    pacman) pacman -Sy --noconfirm --needed "$@" ;;
+    zypper) zypper -n --gpg-auto-import-keys install "$@" ;;
+  esac
+}
+
+# Buat unit sendiri bila distro tidak menyediakannya (mis. Alpine).
+pastikan_unit() { # NAMA "PERINTAH"
+  cari_unit "$1.service" >/dev/null && return 0
+  cat > "/etc/systemd/system/$1.service" <<EOF
+# dibuat oleh vps-lite
+[Unit]
+Description=$1
+[Service]
+ExecStart=$2
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+nyalakan() { # nyalakan UNIT...
+  for _u in "$@"; do
+    cari_unit "$_u.service" >/dev/null || continue
+    /usr/local/bin/systemctl enable -q "$_u"
+    [ "$TANPA_MULAI" = 1 ] || /usr/local/bin/systemctl restart "$_u"
+  done
+}
+
+cmd_pasang() {
+  TANPA_MULAI=0
+  [ "${1:-}" = --tanpa-mulai ] && { TANPA_MULAI=1; shift; }
+  [ $# -gt 0 ] || { pilih "Pakai: vps pasang nodejs|python|php|nginx|mariadb|redis" "Usage: vps install nodejs|python|php|nginx|mariadb|redis"; exit 1; }
+  MGR=$(pengelola_paket)
+  [ -n "$MGR" ] || { galat "Pengelola paket tidak dikenali." "Unknown package manager."; exit 1; }
+  [ "$MGR" = apt ] && apt-get update -qq
+  _rc=0
+  for _a in "$@"; do
+    pilih "== Memasang $_a ==" "== Installing $_a =="
+    case "$_a" in
+      nodejs|node)
+        case "$MGR" in zypper) pasang_pk nodejs npm || pasang_pk nodejs-default npm-default ;; *) pasang_pk nodejs npm ;; esac || _rc=1 ;;
+      python|python3)
+        case "$MGR" in
+          apt) pasang_pk python3 python3-pip python3-venv ;; apk) pasang_pk python3 py3-pip ;;
+          pacman) pasang_pk python python-pip ;; *) pasang_pk python3 python3-pip ;;
+        esac || _rc=1 ;;
+      nginx)
+        pasang_pk nginx || _rc=1
+        mkdir -p /run/nginx /var/lib/nginx/tmp 2>/dev/null
+        pastikan_unit nginx "/usr/sbin/nginx -g 'daemon off;'"
+        nyalakan nginx ;;
+      php)
+        case "$MGR" in
+          apt) pasang_pk php-fpm php-cli php-mysql php-curl php-mbstring php-xml php-zip ;;
+          apk) pasang_pk php84 php84-fpm php84-mysqli php84-curl php84-mbstring || pasang_pk php83 php83-fpm php83-mysqli php83-curl php83-mbstring ;;
+          dnf) pasang_pk php-fpm php-cli php-mysqlnd php-mbstring php-xml ;;
+          pacman) pasang_pk php php-fpm ;;
+          zypper) pasang_pk php8 php8-fpm php8-mysql ;;
+        esac || _rc=1
+        _fpm=""
+        for _d in /lib/systemd/system /usr/lib/systemd/system; do
+          for _f in "$_d"/php*-fpm.service; do [ -e "$_f" ] && _fpm=$(basename "$_f" .service); done
+        done
+        if [ -z "$_fpm" ]; then
+          _bin=$(ls /usr/sbin/php-fpm* 2>/dev/null | head -n 1)
+          [ -n "$_bin" ] && pastikan_unit php-fpm "$_bin -F" && _fpm=php-fpm
+        fi
+        [ -n "$_fpm" ] && nyalakan "$_fpm" ;;
+      mariadb|mysql)
+        case "$MGR" in
+          apt|dnf) pasang_pk mariadb-server ;; apk) pasang_pk mariadb mariadb-client ;; *) pasang_pk mariadb ;;
+        esac || _rc=1
+        if [ ! -d /var/lib/mysql/mysql ] && command -v mariadb-install-db >/dev/null 2>&1; then
+          mariadb-install-db --user=mysql --basedir=/usr --datadir=/var/lib/mysql >/dev/null 2>&1 || true
+        fi
+        mkdir -p /run/mysqld 2>/dev/null
+        pastikan_unit mariadb "/usr/bin/mariadbd --user=mysql"
+        nyalakan mariadb ;;
+      redis|valkey)
+        case "$MGR" in
+          apt) pasang_pk redis-server; _ru=redis-server ;;
+          pacman) pasang_pk valkey; _ru=valkey ;;
+          dnf) pasang_pk redis || pasang_pk valkey; _ru=redis; cari_unit redis.service >/dev/null || _ru=valkey ;;
+          apk) pasang_pk redis; _ru=redis; pastikan_unit redis "/usr/bin/redis-server /etc/redis.conf --daemonize no" ;;
+          *) pasang_pk redis; _ru=redis ;;
+        esac || _rc=1
+        nyalakan "$_ru" ;;
+      *) galat "Aplikasi '$_a' tidak dikenal." "Unknown app '$_a'."; _rc=1 ;;
+    esac
+  done
+  return $_rc
+}
+
+cmd_layanan() {
+  _sub=${1:-daftar}; [ $# -gt 0 ] && shift
+  case "$_sub" in
+    tambah|add)
+      _n=${1:-}; [ -n "$_n" ] && shift
+      case "$_n" in ''|*[!A-Za-z0-9._-]*) galat "Nama layanan hanya huruf, angka, titik, minus, garis bawah." "Service names may only use letters, digits, dot, dash, underscore."; exit 1 ;; esac
+      _dir=$(pwd)
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --dir) _dir=${2:-/root}; shift 2 ;;
+          --) shift; break ;;
+          *) break ;;
+        esac
+      done
+      [ $# -gt 0 ] || { galat "Perintah belum diisi. Contoh: vps layanan tambah bot --dir /root/bot -- node index.js" "Command missing. Example: vps service add bot --dir /root/bot -- node index.js"; exit 1; }
+      if [ $# -eq 1 ]; then _cmd=$1; else
+        _cmd=""
+        for _x in "$@"; do
+          case "$_x" in *[!A-Za-z0-9_./:=@%+,-]*|'') _x="'$(printf '%s' "$_x" | sed "s/'/'\\\\''/g")'" ;; esac
+          _cmd="$_cmd $_x"
+        done
+        _cmd=${_cmd# }
+      fi
+      _u="/etc/systemd/system/$_n.service"
+      if [ -e "$_u" ] && ! grep -q '^# dibuat oleh vps-lite' "$_u"; then galat "Unit $_n sudah ada dan bukan buatan vps." "Unit $_n already exists and was not made by vps."; exit 1; fi
+      cat > "$_u" <<EOF
+# dibuat oleh vps-lite
+[Unit]
+Description=$_n
+[Service]
+WorkingDirectory=$_dir
+ExecStart=$_cmd
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+      /usr/local/bin/systemctl enable -q "$_n"
+      /usr/local/bin/systemctl restart "$_n" || exit 1
+      pilih "Layanan $_n jalan dan akan nyala lagi setiap server restart. Log: vps layanan log $_n" \
+            "Service $_n is running and starts again on every server restart. Log: vps service log $_n" ;;
+    hapus|remove|rm)
+      _n=${1:-}; [ -n "$_n" ] || { galat "Nama layanan belum diisi." "Service name missing."; exit 1; }
+      _u="/etc/systemd/system/$_n.service"
+      grep -qs '^# dibuat oleh vps-lite' "$_u" || { galat "$_n bukan layanan buatan vps. Pakai: systemctl disable --now $_n" "$_n was not made by vps. Use: systemctl disable --now $_n"; exit 1; }
+      /usr/local/bin/systemctl disable -q --now "$_n"
+      rm -f "$_u"
+      pilih "Layanan $_n dihapus." "Service $_n removed." ;;
+    daftar|list|ls) /usr/local/bin/systemctl list-units --all ;;
+    log|logs)
+      _n=${1:-}; [ -n "$_n" ] || { galat "Nama layanan belum diisi." "Service name missing."; exit 1; }
+      shift; exec /usr/local/bin/journalctl -u "$_n" -n 50 "$@" ;;
+    *) bantuan; exit 1 ;;
+  esac
+}
+
+case "${1:-bantuan}" in
+  info) cmd_info ;;
+  status) cmd_status ;;
+  sandi|password|passwd) cmd_sandi ;;
+  distro|distros) cmd_distro ;;
+  pasang-ulang|reinstall) shift; cmd_pasang_ulang "$@" ;;
+  cadangan|backup|backups) shift; cmd_cadangan "$@" ;;
+  pasang|install) shift; cmd_pasang "$@" ;;
+  layanan|service|services) shift; cmd_layanan "$@" ;;
+  *) bantuan ;;
+esac

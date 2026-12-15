@@ -1,0 +1,131 @@
+name: Bangun dan uji
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Dockerfile', 'alat/**', 'skrip/**', 'dalam/**', 'uji/**', 'egg-vps-lite.json', '.github/workflows/bangun.yml']
+  pull_request:
+  schedule:
+    - cron: '0 3 1 * *'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  skrip:
+    name: cek skrip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sintaks bash dan sh
+        run: |
+          set -e
+          for f in skrip/vps-mulai skrip/vps-pasang skrip/vps-masuk skrip/vps-layanan skrip/lib.sh skrip/distro.sh skrip/entrypoint.sh uji/asap.sh; do bash -n "$f"; done
+          for f in dalam/umum.sh dalam/systemctl dalam/service dalam/journalctl dalam/vps; do dash -n "$f"; done
+          jq -e . egg-vps-lite.json >/dev/null
+      - name: shellcheck (galat saja)
+        run: |
+          shellcheck -S error -s bash skrip/vps-mulai skrip/vps-pasang skrip/vps-masuk skrip/vps-layanan skrip/lib.sh skrip/distro.sh uji/asap.sh
+          shellcheck -S error -s sh dalam/umum.sh dalam/systemctl dalam/service dalam/journalctl dalam/vps
+
+  uji:
+    name: ${{ matrix.distro }}
+    needs: skrip
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: ${{ matrix.beta }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {distro: debian-13, beta: false, mode: ''}
+          - {distro: debian-12, beta: false, mode: lengkap}
+          - {distro: ubuntu-24.04, beta: false, mode: ''}
+          - {distro: ubuntu-22.04, beta: false, mode: ''}
+          - {distro: alpine-3.22, beta: false, mode: ''}
+          - {distro: rocky-9, beta: false, mode: ''}
+          - {distro: almalinux-9, beta: false, mode: ''}
+          - {distro: ubuntu-26.04, beta: true, mode: ''}
+          - {distro: alpine-3.23, beta: true, mode: ''}
+          - {distro: almalinux-10, beta: true, mode: ''}
+          - {distro: rocky-10, beta: true, mode: ''}
+          - {distro: fedora-44, beta: true, mode: ''}
+          - {distro: fedora-43, beta: true, mode: ''}
+          - {distro: arch, beta: true, mode: ''}
+          - {distro: kali, beta: true, mode: ''}
+          - {distro: opensuse-tumbleweed, beta: true, mode: ''}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass jq
+      - uses: docker/setup-buildx-action@v4
+      - name: Build (lokal)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: vps-lite-uji:latest
+          build-args: VERSI=${{ github.sha }}
+          cache-from: type=gha,scope=vpslite
+          cache-to: type=gha,mode=max,scope=vpslite
+      - name: Uji asap
+        shell: bash
+        run: |
+          mkdir -p hasil
+          bash uji/asap.sh vps-lite-uji:latest ${{ matrix.distro }} ${{ matrix.mode }} 2>&1 | tee hasil/${{ matrix.distro }}.txt
+      - name: Simpan log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.distro }}
+          path: hasil/${{ matrix.distro }}.txt
+          if-no-files-found: ignore
+
+  ringkasan:
+    needs: uji
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: log-*
+          path: log
+      - name: Ringkasan semua distro
+        shell: bash
+        run: |
+          {
+            echo '## Hasil uji per distro'
+            echo
+            for f in log/*/*.txt; do
+              [ -f "$f" ] || continue
+              n=$(basename "$f" .txt)
+              if grep -q 'SEMUA UJI LULUS' "$f"; then echo "- LULUS: $n"; else echo "- GAGAL: $n — $(grep -m1 '^GAGAL' "$f" || echo '?')"; fi
+              grep '^PERINGATAN' "$f" | sed "s/^/  - $n: /" || true
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  dorong:
+    needs: uji
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Nama owner huruf kecil
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          build-args: VERSI=${{ github.sha }}
+          tags: |
+            ghcr.io/${{ env.OWNER }}/vps-lite:latest
+            ghcr.io/${{ env.OWNER }}/vps-lite:${{ github.sha }}
+          cache-from: type=gha,scope=vpslite

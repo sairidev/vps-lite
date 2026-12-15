@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Uji asap VPS Lite, meniru Wings v1.13.x:
+#   instal  : image sendiri sebagai root, folder server di /mnt/server, cap installer dibuang
+#   jalan   : uid 988, rootfs read-only, /tmp tmpfs 100 MB, cap Wings dibuang, TTY + stdin
+# Pakai: uji/asap.sh IMAGE DISTRO [lengkap]
+set -euo pipefail
+IMG=${1:?image}
+DISTRO=${2:?distro}
+LENGKAP=${3:-}
+AKAR=$(cd "$(dirname "$0")/.." && pwd)
+KERJA=$(mktemp -d)
+DIR="$KERJA/server"
+mkdir -p "$DIR" "$KERJA/instal"
+NAMA="vpslite-uji-$$"
+PORT=22222
+UIDW=988
+
+akhir() {
+  local rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "--- konsol (60 baris terakhir) ---"; docker logs "$NAMA" 2>&1 | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tail -n 60 || true
+    echo "--- pengelola layanan ---"; sudo tail -n 40 "$DIR/.vpslite/log/layanan.log" 2>/dev/null || true
+    echo "--- ssh ---"; sudo tail -n 20 "$DIR/.vpslite/log/ssh.log" 2>/dev/null || true
+    for f in "$DIR"/rootfs/var/log/vpslite/*.log; do [ -f "$f" ] && { echo "--- $f ---"; sudo tail -n 20 "$f"; }; done 2>/dev/null || true
+  fi
+  docker rm -f "$NAMA" >/dev/null 2>&1 || true
+  sudo rm -rf "$KERJA" || true
+}
+trap akhir EXIT
+gagal() { echo "GAGAL: $*"; exit 1; }
+peringatan() { echo "PERINGATAN: $*"; }
+langkah() { echo; echo "== $* =="; }
+polos() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
+
+jq -r .scripts.installation.script "$AKAR/egg-vps-lite.json" > "$KERJA/instal/install.sh"
+
+CAP_INSTAL=(--cap-drop setpcap --cap-drop mknod --cap-drop audit_write --cap-drop net_raw --cap-drop sys_chroot)
+CAP_JALAN=(--cap-drop setpcap --cap-drop mknod --cap-drop audit_write --cap-drop net_raw --cap-drop dac_override
+           --cap-drop fowner --cap-drop fsetid --cap-drop net_bind_service --cap-drop sys_chroot --cap-drop setfcap)
+
+instal() {
+  docker run --rm -t --memory 1g --tmpfs /tmp:rw,exec,nosuid,size=100M "${CAP_INSTAL[@]}" --security-opt no-new-privileges \
+    -v "$DIR":/mnt/server -v "$KERJA/instal":/mnt/install:ro \
+    -e DISTRO="$DISTRO" -e BAHASA=id -e PAKET_AWAL="${PAKET_AWAL_UJI:-minimal}" -e APLIKASI="${APLIKASI_UJI:-}" \
+    -e CERMIN="${CERMIN_UJI:-}" -e CADANGAN_PASANG_ULANG=1 -e SERVER_MEMORY=1024 "$@" \
+    "$IMG" bash /mnt/install/install.sh
+  sudo chown -R "$UIDW:$UIDW" "$DIR"   # Wings: check_permissions_on_boot
+}
+
+jalan() {
+  docker rm -f "$NAMA" >/dev/null 2>&1 || true
+  docker run -d -i -t --name "$NAMA" --user "$UIDW:$UIDW" --read-only --tmpfs /tmp:rw,exec,nosuid,size=100M \
+    "${CAP_JALAN[@]}" --security-opt no-new-privileges --pids-limit 512 --memory 1g --cpus 1 --hostname uji-vps \
+    -v "$DIR":/home/container -p "$PORT:2222" \
+    -e STARTUP=vps-mulai -e SERVER_PORT=2222 -e SERVER_MEMORY=1024 -e SERVER_IP=0.0.0.0 -e P_SERVER_LOCATION=uji \
+    -e ALAMAT_SSH="uji=vps.contoh.test,lain=x.test" -e BAHASA=id -e SANDI_SSH=1 -e IZIN_TEROWONGAN=0 -e UKURAN_KONSOL=100x30 \
+    "$@" "$IMG" >/dev/null
+  tunggu_siap 1
+}
+
+# tunggu_siap N: tunggu sampai "VPS Lite online" muncul N kali.
+tunggu_siap() {
+  local i
+  for i in $(seq 1 600); do
+    [ "$(docker logs "$NAMA" 2>&1 | grep -c 'VPS Lite online')" -ge "$1" ] && { sleep 2; return 0; }
+    [ "$(docker inspect -f '{{.State.Running}}' "$NAMA")" = true ] || gagal "container berhenti sebelum siap"
+    sleep 1
+  done
+  gagal "tidak siap dalam 10 menit"
+}
+
+sandi_banner() { docker logs "$NAMA" 2>&1 | polos | grep -o 'Sandi root: [A-Za-z0-9]*' | tail -n 1 | cut -d' ' -f3; }
+SSHO=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=20)
+s() { sshpass -p "$PW" ssh "${SSHO[@]}" -p "$PORT" root@127.0.0.1 "$@"; }
+konsol() { python3 "$AKAR/uji/konsol.py" "$NAMA" "$@"; }
+
+case "$DISTRO" in
+  debian-*|ubuntu-*|kali) ID=$(echo "$DISTRO" | cut -d- -f1); PKG='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nano' ;;
+  alpine-*) ID=alpine; PKG='apk add --no-cache nano' ;;
+  almalinux-*) ID=almalinux; PKG='dnf install -y -q nano' ;;
+  rocky-*) ID=rocky; PKG='dnf install -y -q nano' ;;
+  fedora-*) ID=fedora; PKG='dnf install -y -q nano' ;;
+  arch) ID=arch; PKG='pacman-key --init >/dev/null 2>&1; pacman-key --populate archlinux >/dev/null 2>&1; pacman -Sy --noconfirm nano' ;;
+  opensuse-tumbleweed) ID=opensuse-tumbleweed; PKG='zypper -n -q in nano' ;;
+  *) gagal "distro tidak dikenal" ;;
+esac
+
+langkah "1. instal (skrip egg) lalu nyala"
+instal
+[ -s "$DIR/.vpslite/distro" ] || gagal "penanda distro tidak ada sesudah instal"
+jalan
+PW=$(sandi_banner)
+[ -n "$PW" ] || gagal "sandi awal tidak tampil di konsol"
+out=$(s '. /etc/os-release; id -u; echo $ID; echo $((6*7))')
+echo "$out"
+[ "$(sed -n 1p <<<"$out")" = 0 ] || gagal "bukan root"
+[ "$(sed -n 2p <<<"$out")" = "$ID" ] || gagal "sistem bukan $ID"
+[ "$(sed -n 3p <<<"$out")" = 42 ] || gagal "perintah tidak jalan"
+docker logs "$NAMA" 2>&1 | polos | grep -q 'ssh root@vps.contoh.test -p 2222' || gagal "alamat SSH dari peta lokasi tidak tampil"
+
+langkah "2. RAM dan CPU sesuai paket"
+mem=$(s "awk '/^MemTotal:/{print \$2}' /proc/meminfo")
+cpu=$(s "grep -c '^processor' /proc/cpuinfo")
+echo "MemTotal=$mem kB, CPU=$cpu"
+[ "$mem" -ge 1000000 ] && [ "$mem" -le 1100000 ] || gagal "MemTotal bukan ~1 GB"
+[ "$cpu" = 1 ] || gagal "jumlah CPU bukan 1"
+
+langkah "3. pasang paket"
+s "( $PKG ) > /root/paket.log 2>&1 && nano --version | head -n 1" || { s 'tail -n 30 /root/paket.log' || true; gagal "pasang paket gagal"; }
+
+langkah "4. sandi salah ditolak, ganti sandi dari dalam VPS"
+if sshpass -p salah-sekali ssh "${SSHO[@]}" -o NumberOfPasswordPrompts=1 -p "$PORT" root@127.0.0.1 true 2>/dev/null; then gagal "sandi salah diterima"; fi
+baru=$(s 'vps sandi' | grep -o 'Sandi root baru: [A-Za-z0-9]*' | cut -d' ' -f4)
+[ -n "$baru" ] || gagal "vps sandi tidak memberi sandi"
+sleep 4; PW=$baru
+s true || gagal "sandi dari vps sandi tidak berlaku"
+if s 'command -v chpasswd' >/dev/null && [ "$ID" != alpine ]; then
+  s "echo 'root:Sandi-Baru-789' | chpasswd"
+  sleep 4; PW='Sandi-Baru-789'
+  s true || gagal "sandi dari chpasswd tidak berlaku (yescrypt?)"
+fi
+
+langkah "5. layanan: tambah, nyala sendiri, hidup lagi bila mati"
+s "vps layanan tambah detak --dir /root -- /bin/sh -c 'while :; do date +%s > /root/detak; sleep 1; done'"
+sleep 3
+[ "$(s 'systemctl is-active detak')" = active ] || gagal "layanan detak tidak aktif"
+a=$(s 'cat /root/detak'); sleep 3; b=$(s 'cat /root/detak')
+[ "$b" -gt "$a" ] || gagal "layanan detak tidak jalan"
+p1=$(s 'systemctl show -p MainPID --value detak')
+[ -n "$p1" ] && [ "$p1" != 0 ] || gagal "MainPID kosong"
+s "kill -9 $p1"
+sleep 8
+p2=$(s 'systemctl show -p MainPID --value detak')
+[ "$(s 'systemctl is-active detak')" = active ] && [ "$p2" != "$p1" ] || gagal "layanan tidak hidup lagi sesudah dimatikan (pid $p1 -> $p2)"
+s 'systemctl status detak' || true
+s "printf '[Service]\nUser=nobody\nExecStart=/bin/sh -c \"id -u > /tmp/uid-nobody; exec sleep 1000\"\n' > /etc/systemd/system/sebagai-nobody.service && systemctl start sebagai-nobody" || true
+sleep 3
+u=$(s 'cat /tmp/uid-nobody 2>/dev/null' || true)
+if [ "$u" = 65534 ]; then echo "User= berhasil (uid $u)"; else peringatan "User=nobody menghasilkan uid '${u:-kosong}'"; fi
+
+langkah "6. konsol panel: shell tetap dan tombol"
+konsol 'cd /etc' 'pwd > /root/konsol-pwd' '!ketik echo tombol-ok > /root/tombol' '!enter' '!info'
+sleep 2
+[ "$(s 'cat /root/konsol-pwd')" = /etc ] || gagal "shell konsol tidak tetap (cd hilang)"
+[ "$(s 'cat /root/tombol')" = tombol-ok ] || gagal "token tombol tidak jalan"
+[ "$(docker logs "$NAMA" 2>&1 | polos | grep -c 'ssh root@vps.contoh.test')" -ge 2 ] || gagal "!info tidak tampil"
+
+langkah "7. SFTP"
+echo halo-sftp > "$KERJA/kirim.txt"
+printf 'put %s /root/sftp.txt\nls /root\n' "$KERJA/kirim.txt" > "$KERJA/sftp.batch"
+sshpass -p "$PW" sftp "${SSHO[@]}" -P "$PORT" -b "$KERJA/sftp.batch" root@127.0.0.1 >/dev/null || gagal "sftp gagal"
+[ "$(s 'cat /root/sftp.txt')" = halo-sftp ] || gagal "berkas sftp tidak sampai"
+
+langkah "8. tunnel SSH mati secara bawaan"
+s 'echo tetap > /root/penanda'
+ssh-keygen -q -t ed25519 -N '' -f "$KERJA/kunci" <<<y >/dev/null
+sshpass -p "$PW" ssh "${SSHO[@]}" -p "$PORT" -f -N -o ExitOnForwardFailure=yes -L 28080:127.0.0.1:2222 root@127.0.0.1 || true
+sleep 1
+banner=$(timeout 8 bash -c 'exec 3<>/dev/tcp/127.0.0.1/28080; head -c 4 <&3' 2>/dev/null || true)
+pkill -f '28080:127.0.0.1:2222' || true
+[ "$banner" != SSH- ] || gagal "tunnel seharusnya ditolak"
+
+langkah "9. Stop dari panel (SIGINT) lalu Start: data dan layanan bertahan"
+docker kill --signal=SIGINT "$NAMA" >/dev/null
+for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Running}}' "$NAMA")" = false ] && break; sleep 1; done
+[ "$(docker inspect -f '{{.State.Running}}' "$NAMA")" = false ] || gagal "tidak berhenti 60 detik sesudah SIGINT"
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$NAMA")" = 0 ] || gagal "kode keluar bukan 0"
+docker start "$NAMA" >/dev/null
+tunggu_siap 2
+[ "$(s 'cat /root/penanda')" = tetap ] || gagal "data hilang sesudah restart"
+sleep 3
+[ "$(s 'systemctl is-active detak')" = active ] || gagal "layanan enable tidak nyala sendiri sesudah restart"
+
+langkah "10. sandi dan kunci dari variabel panel"
+jalan -e ROOT_PASSWORD='Sandi-Panel-456' -e SSH_PUBLIC_KEY="$(cat "$KERJA/kunci.pub")"
+PW='Sandi-Panel-456'
+s true || gagal "ROOT_PASSWORD tidak berlaku"
+[ "$(ssh "${SSHO[@]}" -p "$PORT" -i "$KERJA/kunci" -o PasswordAuthentication=no root@127.0.0.1 'echo kunci-ok')" = kunci-ok ] || gagal "masuk dengan kunci gagal"
+
+if [ "$DISTRO" = debian-13 ]; then
+  langkah "11. nginx lewat apt: systemctl dari skrip paket"
+  s 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx curl > /root/nginx.log 2>&1' || { s 'tail -n 30 /root/nginx.log'; gagal "pasang nginx gagal"; }
+  sleep 3
+  s 'systemctl is-active nginx' || s 'systemctl start nginx' || true
+  sleep 2
+  [ "$(s 'systemctl is-active nginx')" = active ] || { s 'systemctl status nginx' || true; gagal "nginx tidak aktif"; }
+  s 'curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1/' | grep -q 200 || gagal "nginx tidak menjawab"
+  s 'systemctl stop nginx'; sleep 1
+  [ "$(s 'systemctl is-active nginx' || true)" = inactive ] || gagal "nginx tidak berhenti"
+fi
+
+if [ "$LENGKAP" = lengkap ]; then
+  langkah "12. pasang ulang dari dalam VPS (sistem lama dicadangkan)"
+  s "printf 'YA\n' | vps pasang-ulang alpine-3.22" || true
+  tunggu_siap 2
+  for _ in $(seq 1 60); do s true 2>/dev/null && break; sleep 3; done
+  [ "$(s '. /etc/os-release; echo $ID')" = alpine ] || gagal "pasang ulang tidak menghasilkan Alpine"
+  daftar=$(s 'vps cadangan')
+  echo "$daftar"
+  nama=$(echo "$daftar" | awk '/^rootfs-/{print $1; exit}')
+  [ -n "$nama" ] || gagal "cadangan tidak ada"
+  s "vps cadangan hapus $nama" | grep -q dihapus || gagal "hapus cadangan gagal"
+fi
+
+echo
+echo "SEMUA UJI LULUS"

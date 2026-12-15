@@ -1,0 +1,162 @@
+#!/bin/bash
+# Pasang sistem VPS: unduh distro, siapkan, pasang paket awal dan aplikasi.
+#   vps-pasang            dipakai saat server menyala tapi sistem belum ada
+#   vps-pasang --instal   dipakai skrip instal egg (root, VPS_HOME=/mnt/server)
+#   vps-pasang --ganti    pasang ulang: sistem lama dicadangkan dulu (CADANGAN_PASANG_ULANG=1)
+# Distro dari --distro KUNCI atau variabel DISTRO.
+set -u
+. /opt/vpslite/lib.sh
+
+MODE=mulai
+TARGET="${DISTRO:-debian-13}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --instal) MODE=instal ;;
+    --ganti) MODE=ganti ;;
+    --distro) TARGET="$2"; shift ;;
+  esac
+  shift
+done
+
+if ! kenali_distro "$TARGET"; then
+  galat "Distro '$TARGET' tidak dikenal. Pilihan: ${DISTRO_SEMUA[*]}" \
+        "Unknown distro '$TARGET'. Choices: ${DISTRO_SEMUA[*]}"
+  exit 1
+fi
+ARCH=$(arsitektur)
+LXC=https://images.linuxcontainers.org
+CERMIN="${CERMIN:-}"
+mkdir -p "$DATA/cadangan" "$DATA/run" "$DATA/tmp"
+
+langkah() { printf '\033[36m[%s/%s]\033[0m %s\n' "$1" "$2" "$(pilih "$3" "$4")"; }
+
+# Sistem lama: cadangkan (pindah folder, instan) atau hapus.
+singkirkan_lama() {
+  [ -d "$ROOTFS" ] || return 0
+  if ! rootfs_ok; then rm -rf "$ROOTFS"; return 0; fi
+  if nyala "${CADANGAN_PASANG_ULANG:-1}"; then
+    local lama nama
+    lama=$(cat "$DATA/distro" 2>/dev/null || echo lama)
+    nama="rootfs-$lama-$(date +%Y%m%d-%H%M%S)"
+    mv "$ROOTFS" "$DATA/cadangan/$nama"
+    printf '%s\n' "$lama" > "$DATA/cadangan/$nama.distro"
+    info "Sistem lama dicadangkan ke .vpslite/cadangan/$nama (hapus dengan: vps cadangan hapus $nama)" \
+         "Old system backed up to .vpslite/cadangan/$nama (delete with: vps backup delete $nama)"
+  else
+    find "$ROOTFS" -type d ! -perm -u=rwx -exec chmod u+rwx {} + 2>/dev/null
+    rm -rf "$ROOTFS"
+  fi
+}
+
+# unduh URL BERKAS: unduhan dengan coba ulang dan lanjutan.
+unduh() { curl -fL --retry 4 --retry-delay 3 --connect-timeout 20 -C - -o "$2" "$1" 2>/dev/null || curl -fL --retry 2 -o "$2" "$1"; }
+
+# Cari alamat rootfs + checksum: cermin kita dulu, lalu server resmi.
+cari_sumber() {
+  URL=""; SUM=""
+  if [ -n "$CERMIN" ]; then
+    local s
+    s=$(curl -fsSL --retry 2 --connect-timeout 15 "$CERMIN/$TARGET-$ARCH.tar.xz.sha256" 2>/dev/null | awk '{print $1; exit}')
+    if [[ "$s" =~ ^[0-9a-f]{64}$ ]]; then URL="$CERMIN/$TARGET-$ARCH.tar.xz"; SUM=$s; SUMBER=cermin; return 0; fi
+  fi
+  local baris jalur
+  baris=$(curl -fsSL --retry 3 "$LXC/meta/1.0/index-system" \
+    | awk -F';' -v d="$LXC_DIST" -v r="$LXC_REL" -v a="$ARCH" '$1==d && $2==r && $3==a && $4=="default" {l=$0} END{print l}')
+  [ -n "$baris" ] || return 1
+  jalur=$(printf '%s' "$baris" | cut -d';' -f6)
+  SUM=$(curl -fsSL --retry 3 "$LXC${jalur}SHA256SUMS" | awk '$2=="rootfs.tar.xz" {print $1}')
+  [ -n "$SUM" ] || return 1
+  URL="$LXC${jalur}rootfs.tar.xz"; SUMBER=linuxcontainers.org
+}
+
+pasang_rootfs() {
+  local berkas="$DATA/unduh-$TARGET-$ARCH.tar.xz" baru="$VPS_HOME/rootfs.baru" coba
+  for coba in 1 2; do
+    if ! cari_sumber; then
+      galat "Image $NAMA_DISTRO ($ARCH) tidak ditemukan di server image." "Image $NAMA_DISTRO ($ARCH) was not found on the image server."
+      return 1
+    fi
+    info "Sumber: $SUMBER" "Source: $SUMBER"
+    if unduh "$URL" "$berkas" && [ "$(sha256sum "$berkas" | cut -d' ' -f1)" = "$SUM" ]; then break; fi
+    rm -f "$berkas"
+    if [ "$coba" = 1 ] && [ "${SUMBER:-}" = cermin ]; then CERMIN=""; continue; fi
+    galat "Unduhan gagal atau checksum tidak cocok." "Download failed or checksum mismatch."
+    return 1
+  done
+  rm -rf "$baru"; mkdir -p "$baru"
+  tar -xJpf "$berkas" -C "$baru" --exclude='./dev/*' --exclude='dev/*' --no-same-owner 2>/dev/null
+  rm -f "$berkas"
+  if [ ! -e "$baru/bin/sh" ] && [ ! -L "$baru/bin/sh" ]; then
+    galat "Isi image rusak (tidak ada /bin/sh)." "The image is broken (no /bin/sh)."
+    rm -rf "$baru"; return 1
+  fi
+  mv "$baru" "$ROOTFS"
+  printf '%s\n' "$TARGET" > "$DATA/distro"
+  date +%s > "$DATA/dipasang"
+}
+
+# Paket awal + paket tambahan + aplikasi sekali klik.
+pasang_paket() {
+  local mgr pk=() base=() dev=() log="$ROOTFS/var/log/vpslite/paket.log"
+  mgr=$(pengelola_paket)
+  if [ -z "$mgr" ]; then info "Pengelola paket tidak dikenali, paket awal dilewati." "Unknown package manager, skipping packages."; return 0; fi
+  case "$mgr" in
+    apt)    base=(nano curl wget git unzip htop ca-certificates procps less); dev=(build-essential python3 python3-pip python3-venv) ;;
+    apk)    base=(bash nano curl wget git unzip htop ca-certificates procps less); dev=(build-base python3 py3-pip) ;;
+    dnf)    base=(nano wget git unzip htop procps-ng less); dev=(gcc gcc-c++ make python3 python3-pip) ;;
+    pacman) base=(nano curl wget git unzip htop ca-certificates procps-ng less); dev=(base-devel python python-pip) ;;
+    zypper) base=(nano curl wget git unzip htop ca-certificates procps less); dev=(gcc gcc-c++ make python3 python3-pip) ;;
+  esac
+  case "${PAKET_AWAL:-dasar}" in
+    minimal) ;;
+    pengembang|developer) pk=("${base[@]}" "${dev[@]}") ;;
+    *) pk=("${base[@]}") ;;
+  esac
+  if [ -n "${PAKET_TAMBAHAN:-}" ]; then
+    if [[ "$PAKET_TAMBAHAN" =~ ^[A-Za-z0-9+._:@\ -]*$ ]]; then
+      local extra=(); read -ra extra <<< "$PAKET_TAMBAHAN"; pk+=("${extra[@]}")
+    else
+      galat "PAKET_TAMBAHAN berisi karakter terlarang, dilewati." "PAKET_TAMBAHAN has forbidden characters, skipped."
+    fi
+  fi
+  local apl="${APLIKASI:-}"
+  apl=${apl//,/ }
+  [ "${#pk[@]}" -gt 0 ] || [ -n "${apl// /}" ] || return 0
+  mkdir -p "$(dirname "$log")"
+  local rc=0
+  {
+    if [ "${#pk[@]}" -gt 0 ]; then
+      case "$mgr" in
+        apt)    proot_sekali /bin/sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"' sh "${pk[@]}" ;;
+        apk)    proot_sekali /bin/sh -c 'apk add --no-cache "$@"' sh "${pk[@]}" ;;
+        dnf)    proot_sekali /bin/sh -c 'dnf install -y -q --setopt=strict=0 "$@"' sh "${pk[@]}" ;;
+        pacman) proot_sekali /bin/sh -c 'pacman-key --init; pacman-key --populate archlinux; pacman -Sy --noconfirm --needed "$@"' sh "${pk[@]}" ;;
+        zypper) proot_sekali /bin/sh -c 'zypper -n --gpg-auto-import-keys install "$@"' sh "${pk[@]}" ;;
+      esac
+    fi
+    if [ -n "${apl// /}" ]; then
+      # shellcheck disable=SC2086
+      proot_sekali /usr/local/bin/vps pasang --tanpa-mulai $apl
+    fi
+  } > "$log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    galat "Sebagian paket gagal dipasang. Rincian: /var/log/vpslite/paket.log" "Some packages failed to install. Details: /var/log/vpslite/paket.log"
+    tail -n 5 "$log" | sed 's/^/    /'
+  fi
+  return 0
+}
+
+N=3
+case "$MODE" in
+  instal|ganti) singkirkan_lama ;;
+  mulai) rootfs_ok && exit 0; rm -rf "$ROOTFS" ;;
+esac
+langkah 1 $N "Mengunduh $NAMA_DISTRO..." "Downloading $NAMA_DISTRO..."
+pasang_rootfs || exit 1
+langkah 2 $N "Menyiapkan sistem..." "Preparing the system..."
+siapkan_rootfs
+langkah 3 $N "Memasang paket..." "Installing packages..."
+pasang_paket
+perbaiki_izin
+info "$NAMA_DISTRO terpasang." "$NAMA_DISTRO installed."
+exit 0

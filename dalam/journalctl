@@ -1,0 +1,41 @@
+#!/bin/sh
+# journalctl tiruan VPS Lite: log layanan ada di /var/log/vpslite/NAMA.service.log
+. /usr/local/lib/vpslite/umum.sh
+
+UNIT=""; IKUTI=0; BARIS=50
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -u|--unit) UNIT="$UNIT $(normal "${2:-}")"; shift ;;
+    --unit=*) UNIT="$UNIT $(normal "${1#*=}")" ;;
+    -u*) UNIT="$UNIT $(normal "${1#-u}")" ;;
+    -f|--follow) IKUTI=1 ;;
+    -n|--lines) BARIS=${2:-50}; shift ;;
+    --lines=*) BARIS=${1#*=} ;;
+    -n*) BARIS=${1#-n} ;;
+    -e|--pager-end) BARIS=1000 ;;
+    --since|--until|-S|-U|-p|--priority|-o|--output|-t|--identifier|-b|--boot) case "${2:-}" in -*|'') ;; *) shift ;; esac ;;
+    *) ;;
+  esac
+  shift
+done
+case "$BARIS" in all|'') BARIS=100000 ;; *[!0-9]*) BARIS=50 ;; esac
+
+if [ -z "$UNIT" ]; then
+  ada=0
+  for f in "$LOGV"/*.log; do
+    [ -f "$f" ] || continue
+    ada=1
+    echo "-- $(basename "$f" .log) --"
+    tail -n 5 "$f"
+  done
+  [ "$ada" = 1 ] || pilih "Belum ada log layanan. Log tiap layanan: journalctl -u NAMA" "No service logs yet. Per-service log: journalctl -u NAME"
+  exit 0
+fi
+
+berkas=""
+for u in $UNIT; do
+  if [ -f "$LOGV/$u.log" ]; then berkas="$berkas $LOGV/$u.log"; else echo "-- No entries for $u --"; fi
+done
+[ -n "$berkas" ] || exit 0
+# shellcheck disable=SC2086
+if [ "$IKUTI" = 1 ]; then exec tail -n "$BARIS" -f $berkas; else tail -n "$BARIS" $berkas; fi

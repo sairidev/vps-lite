@@ -1,0 +1,585 @@
+#!/bin/bash
+# Pengelola layanan VPS Lite: pengganti systemd sederhana. Jalan di LUAR PRoot.
+# - Membaca unit systemd asli di dalam VPS (/etc/systemd/system, /lib/systemd/system, ...).
+# - Menyalakan unit yang di-enable (*.target.wants) saat VPS menyala.
+# - Menyalakan ulang sesuai Restart=, mematikan dengan rapi saat server dihentikan.
+# - Menerima permintaan dari systemctl/vps di dalam VPS lewat /run/vpslite/minta.
+# Setiap layanan jalan di PRoot sendiri; proses milik layanan = proses dengan TracerPid PRoot itu.
+set -u
+. /opt/vpslite/lib.sh
+
+RUN="$DATA/run"; LD="$RUN/layanan"; MINTA="$RUN/minta"; LOGD="$ROOTFS/var/log/vpslite"
+mkdir -p "$LD" "$MINTA" "$LOGD"
+rm -f "$LD"/* "$MINTA"/* 2>/dev/null
+echo $$ > "$RUN/layanan.pid"
+
+declare -A PP=() KEADAAN=() HASIL=() SEJAK=() JENIS=() ULANG=() JEDA=() HENTI=() RIWAYAT=() JADWAL=() SISA=() PIDF=() BATAS=() SINYAL=() MODE=() DESK=()
+URUTAN=()
+SELESAI=0
+trap 'SELESAI=1' TERM INT
+
+sekarang() { printf '%(%s)T' -1; }
+q() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
+catat() { printf '[%(%Y-%m-%d %H:%M:%S)T] %s\n' -1 "$2" >> "$LOGD/$1.log"; }
+
+DIR_UNIT=(/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /lib/systemd/system /usr/lib/systemd/system)
+
+normal() {
+  case "$1" in
+    *.service) printf '%s\n' "$1" ;;
+    *.*) printf '%s\n' "$1" ;;
+    *) printf '%s.service\n' "$1" ;;
+  esac
+}
+
+# Unit yang tidak masuk akal di container: tidak dinyalakan.
+diblokir() {
+  case "$1" in
+    systemd-*|getty@*|serial-getty@*|console-*|container-getty@*|networking.service|ifup@*|NetworkManager*|\
+    wpa_supplicant*|ssh.service|sshd.service|ssh@*|sshd@*|sshd-*|dropbear*|apparmor*|ufw*|firewalld*|auditd*|\
+    chrony*|ntp*|openntpd*|cloud-*|snapd*|lxd-agent*|multipathd*|lvm2*|e2scrub*|fstrim*|polkit*|udisks2*|\
+    ModemManager*|accounts-daemon*|upower*|irqbalance*|kmod*|plymouth*|dm-event*|blk-availability*|rescue*|\
+    emergency*|user@*|user-runtime-dir@*|keyboard-setup*|setvtrgb*|apport*|motd-news*|getty-static*|pollinate*|\
+    rc-local*|rngd*|haveged*|smartd*|mdmonitor*|iscsi*|open-iscsi*|qemu-guest*|vmtoolsd*|open-vm-tools*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# Ikuti symlink di dalam rootfs. Mengembalikan jalur host, atau "MASK" bila ke /dev/null.
+jalur_nyata() {
+  local p=$1 n=0 t
+  while [ -L "$ROOTFS$p" ] && [ $n -lt 12 ]; do
+    t=$(readlink "$ROOTFS$p")
+    case "$t" in /dev/null) echo MASK; return ;; /*) p=$t ;; *) p="$(dirname "$p")/$t" ;; esac
+    n=$((n + 1))
+  done
+  printf '%s\n' "$ROOTFS$p"
+}
+
+# cari_unit NAMA -> BERKAS_UNIT (+ BERKAS_TAMBAHAN drop-in), INSTANS. 1 = tidak ada, 2 = mask.
+cari_unit() {
+  local n=$1 d f templat="" dasar
+  BERKAS_UNIT=""; BERKAS_TAMBAHAN=(); INSTANS=""
+  case "$n" in *@?*.service) templat="${n%%@*}@.service"; INSTANS=${n#*@}; INSTANS=${INSTANS%.service} ;; esac
+  for dasar in "$n" $templat; do
+    for d in "${DIR_UNIT[@]}"; do
+      if [ -e "$ROOTFS$d/$dasar" ] || [ -L "$ROOTFS$d/$dasar" ]; then
+        f=$(jalur_nyata "$d/$dasar")
+        [ "$f" = MASK ] && return 2
+        [ -f "$f" ] || continue
+        BERKAS_UNIT=$f
+        break 2
+      fi
+    done
+  done
+  [ -n "$BERKAS_UNIT" ] || return 1
+  for dasar in $templat "$n"; do
+    for d in "${DIR_UNIT[@]}"; do
+      for f in "$ROOTFS$d/$dasar.d"/*.conf; do [ -f "$f" ] && BERKAS_TAMBAHAN+=("$f"); done
+    done
+  done
+  return 0
+}
+
+atur_kunci() {
+  local k=$1 v=$2
+  case "$k" in
+    ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopPost|ExecReload|Environment|EnvironmentFile)
+      local -n arr="U_$k"
+      if [ -z "$v" ]; then arr=(); else arr+=("$v"); fi ;;
+    Type|WorkingDirectory|User|Group|Restart|RestartSec|PIDFile|RemainAfterExit|RuntimeDirectory|StateDirectory|\
+    LogsDirectory|CacheDirectory|ConfigurationDirectory|TimeoutStopSec|KillSignal|KillMode|UMask)
+      printf -v "U_$k" '%s' "$v" ;;
+    TimeoutSec) U_TimeoutStopSec=$v ;;
+  esac
+}
+
+baca_unit() {
+  U_Description=""; U_Type=simple; U_WorkingDirectory=""; U_User=""; U_Group=""; U_Restart=no; U_RestartSec=1
+  U_PIDFile=""; U_RemainAfterExit=no; U_RuntimeDirectory=""; U_StateDirectory=""; U_LogsDirectory=""
+  U_CacheDirectory=""; U_ConfigurationDirectory=""; U_TimeoutStopSec=10; U_KillSignal=SIGTERM; U_KillMode=control-group; U_UMask=""
+  U_ExecStart=(); U_ExecStartPre=(); U_ExecStartPost=(); U_ExecStop=(); U_ExecStopPost=(); U_ExecReload=()
+  U_Environment=(); U_EnvironmentFile=()
+  local f bagian baris kunci nilai sambung
+  for f in "$@"; do
+    bagian=""; sambung=""
+    while IFS= read -r baris || [ -n "$baris" ]; do
+      baris=${baris%$'\r'}
+      if [ -n "$sambung" ]; then baris="$sambung$baris"; sambung=""; fi
+      case "$baris" in *\\) sambung="${baris%\\} "; continue ;; esac
+      baris="${baris#"${baris%%[![:space:]]*}"}"
+      case "$baris" in ''|'#'*|';'*) continue ;; '['*']') bagian=$baris; continue ;; *=*) ;; *) continue ;; esac
+      kunci=${baris%%=*}; nilai=${baris#*=}
+      kunci="${kunci%"${kunci##*[![:space:]]}"}"
+      nilai="${nilai#"${nilai%%[![:space:]]*}"}"
+      case "$bagian" in
+        '[Unit]') [ "$kunci" = Description ] && U_Description=$nilai ;;
+        '[Service]') atur_kunci "$kunci" "$nilai" ;;
+      esac
+    done < "$f"
+  done
+}
+
+# Ganti spesifier systemd yang umum.
+spes() {
+  local s=$1 nama=$2 inst=$3 awal=${2%%@*} hasil="" c
+  awal=${awal%.service}
+  while [ -n "$s" ]; do
+    case "$s" in
+      %*)
+        c=${s:1:1}; s=${s:2}
+        case "$c" in
+          i|I) hasil+=$inst ;; n) hasil+=$nama ;; N) hasil+=${nama%.service} ;; p|P) hasil+=$awal ;;
+          t) hasil+=/run ;; h) hasil+=/root ;; S) hasil+=/var/lib ;; C) hasil+=/var/cache ;; L) hasil+=/var/log ;;
+          E) hasil+=/etc ;; u) hasil+=${U_User:-root} ;; H) hasil+=$(cat /proc/sys/kernel/hostname 2>/dev/null) ;;
+          %) hasil+=% ;; *) hasil+="%$c" ;;
+        esac ;;
+      *) c=${s%%\%*}; hasil+=$c; s=${s:${#c}} ;;
+    esac
+  done
+  printf '%s' "$hasil"
+}
+
+# "5", "5s", "500ms", "1min", "infinity" -> detik (bulat ke atas, minimal 1)
+detik() {
+  local v=${1// /}
+  case "$v" in
+    infinity) echo 90 ;;
+    *ms) v=${v%ms}; [[ "$v" =~ ^[0-9]+$ ]] && echo $(( (v + 999) / 1000 > 0 ? (v + 999) / 1000 : 1 )) || echo 1 ;;
+    *min) v=${v%min}; [[ "$v" =~ ^[0-9]+$ ]] && echo $((v * 60)) || echo 10 ;;
+    *s) v=${v%s}; [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 1 ;;
+    *) [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 1 ;;
+  esac
+}
+
+# Satu baris Exec* -> perintah shell (awalan -@:+! dibuang). ABAIKAN=1 bila awalan '-'.
+baris_exec() {
+  local s=$1
+  ABAIKAN=0
+  while :; do
+    case "$s" in
+      -*) ABAIKAN=1; s=${s#-} ;;
+      [@:+!]*) s=${s#?} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$s"
+}
+
+# Tulis skrip peluncur layanan ke $LD/NAMA.jalan (jalan di dalam VPS).
+tulis_skrip() {
+  local n=$1 inst=$2 f="$LD/$1.jalan" dalam="/run/vpslite/layanan/$1" e c wd pengguna grup
+  wd=$(spes "$U_WorkingDirectory" "$n" "$inst")
+  pengguna=$(spes "$U_User" "$n" "$inst"); grup=$(spes "$U_Group" "$n" "$inst")
+  {
+    echo '#!/bin/sh'
+    if [ -n "$pengguna" ] && [ "$pengguna" != root ] && [ "$pengguna" != 0 ]; then
+      [ -n "$grup" ] || grup=$(awk -F: -v u="$pengguna" '$1==u{print $4; exit}' "$ROOTFS/etc/passwd" 2>/dev/null)
+      [ -n "$grup" ] || grup=$pengguna
+      cat <<EOF
+if [ -z "\${VPSLITE_PENGGUNA:-}" ]; then
+  export VPSLITE_PENGGUNA=$(q "$pengguna")
+  if command -v setpriv >/dev/null 2>&1 && setpriv --reuid=$(q "$pengguna") --regid=$(q "$grup") --init-groups true 2>/dev/null; then
+    exec setpriv --reuid=$(q "$pengguna") --regid=$(q "$grup") --init-groups /bin/sh "\$0"
+  fi
+  if command -v su >/dev/null 2>&1 && su -s /bin/sh -c true $(q "$pengguna") 2>/dev/null; then
+    exec su -s /bin/sh -c "/bin/sh \$0" $(q "$pengguna")
+  fi
+  echo "[vps-lite] tidak bisa berganti ke pengguna $pengguna, jalan sebagai root" >&2
+fi
+EOF
+      echo "export USER=$(q "$pengguna") LOGNAME=$(q "$pengguna")"
+    fi
+    case "$wd" in
+      '') echo 'cd / 2>/dev/null' ;;
+      '~'|'-~') echo 'cd "$HOME" 2>/dev/null || cd /' ;;
+      -*) echo "cd $(q "${wd#-}") 2>/dev/null || cd /" ;;
+      *) echo "cd $(q "$wd") || exit 200" ;;
+    esac
+    [ -n "$U_UMask" ] && echo "umask $(q "$U_UMask")"
+    for e in "${U_EnvironmentFile[@]}"; do
+      e=$(spes "$e" "$n" "$inst")
+      case "$e" in
+        -*) echo "if [ -r $(q "${e#-}") ]; then set -a; . $(q "${e#-}"); set +a; fi" ;;
+        *) echo "set -a; . $(q "$e") || exit 201; set +a" ;;
+      esac
+    done
+    for e in "${U_Environment[@]}"; do echo "export $(spes "$e" "$n" "$inst")"; done
+    echo "export INVOCATION_ID=vpslite MAINPID= RUNTIME_DIRECTORY=$(q "/run/${U_RuntimeDirectory%% *}")"
+    echo "echo \$\$ > $(q "$dalam.pid")"
+    for e in "${U_ExecStartPre[@]}"; do
+      c=$(baris_exec "$(spes "$e" "$n" "$inst")")
+      if [ "$ABAIKAN" = 1 ]; then echo "( $c ) || true"; else echo "( $c ) || { echo \$? > $(q "$dalam.rc"); exit 202; }"; fi
+    done
+    case "$U_Type" in
+      forking|oneshot)
+        for e in "${U_ExecStart[@]}"; do
+          c=$(baris_exec "$(spes "$e" "$n" "$inst")")
+          if [ "$ABAIKAN" = 1 ]; then echo "( $c ) || true"; else echo "( $c ) || { echo \$? > $(q "$dalam.rc"); exit 203; }"; fi
+        done
+        for e in "${U_ExecStartPost[@]}"; do echo "( $(baris_exec "$(spes "$e" "$n" "$inst")") ) || true"; done
+        echo "echo 0 > $(q "$dalam.rc")"
+        if [ "$U_Type" = forking ]; then echo 'exit 0'; else echo 'exit 0'; fi
+        ;;
+      *)
+        c=$(baris_exec "$(spes "${U_ExecStart[0]}" "$n" "$inst")")
+        if [ "${#U_ExecStartPost[@]}" -gt 0 ]; then
+          echo "$c &"
+          echo "echo \$! > $(q "$dalam.pid")"
+          for e in "${U_ExecStartPost[@]}"; do echo "( $(baris_exec "$(spes "$e" "$n" "$inst")") ) || true"; done
+          echo 'wait $!'
+        else
+          echo "exec $c"
+        fi
+        ;;
+    esac
+  } > "$f"
+  chmod 755 "$f"
+}
+
+# Skrip ExecStop/ExecReload ke $LD/NAMA.henti / .muat
+tulis_skrip_perintah() {
+  local n=$1 inst=$2 akhiran=$3 mainpid=$4; shift 4
+  local f="$LD/$n.$akhiran" e
+  {
+    echo '#!/bin/sh'
+    echo "export MAINPID=$(q "$mainpid")"
+    for e in "${U_Environment[@]}"; do echo "export $(spes "$e" "$n" "$inst")"; done
+    for e in "$@"; do echo "( $(baris_exec "$(spes "$e" "$n" "$inst")") ) || true"; done
+  } > "$f"
+  chmod 755 "$f"
+}
+
+# Perintah PRoot ke array CMD.
+perintah_proot() {
+  mkdir -p "$TMPV/proot"
+  proot_args; proot_env
+  CMD=(env -i "${EV[@]}" proot -v -1 "${PA[@]}" "$@")
+}
+
+# Proses milik PRoot layanan (yang di-trace olehnya).
+anak() {
+  [ -n "${1:-}" ] || return 0
+  grep -l "^TracerPid:[[:space:]]*$1\$" /proc/[0-9]*/status 2>/dev/null | cut -d/ -f3
+}
+
+# Proses masih jalan (zombie dihitung mati).
+hidup() {
+  local s
+  [ -n "${1:-}" ] || return 1
+  read -r s < "/proc/$1/stat" 2>/dev/null || return 1
+  s=${s##*) }
+  [ "${s%% *}" != Z ]
+}
+
+pid_utama() {
+  local n=$1 p=""
+  if [ "${JENIS[$n]:-}" = forking ] && [ -n "${PIDF[$n]:-}" ]; then p=$(head -c 32 "$ROOTFS${PIDF[$n]}" 2>/dev/null | tr -dc 0-9); fi
+  [ -n "$p" ] || p=$(tr -dc 0-9 < "$LD/$n.pid" 2>/dev/null)
+  printf '%s' "$p"
+}
+
+tulis_status() {
+  local n=$1
+  {
+    echo "keadaan=${KEADAAN[$n]:-inactive}"
+    echo "hasil=${HASIL[$n]:-success}"
+    echo "pid=$(hidup "${PP[$n]:-}" && pid_utama "$n")"
+    echo "sejak=${SEJAK[$n]:-}"
+    echo "jenis=${JENIS[$n]:-}"
+    echo "deskripsi=${DESK[$n]:-}"
+  } > "$LD/$n.status.baru"
+  mv -f "$LD/$n.status.baru" "$LD/$n.status"
+}
+
+ubah() { KEADAAN[$1]=$2; SEJAK[$1]=$(sekarang); tulis_status "$1"; }
+
+buat_dir() {
+  local d awal=$1; shift
+  for d in "$@"; do mkdir -p "$ROOTFS$awal/$d" 2>/dev/null; done
+}
+
+# mulai NAMA -> 0 diluncurkan, 3 diblokir, 5 tidak ada, 6 mask, 1 rusak
+mulai() {
+  local n=$1 rc
+  if hidup "${PP[$n]:-}"; then return 0; fi
+  diblokir "$n" && return 3
+  cari_unit "$n"; rc=$?
+  [ $rc = 1 ] && return 5
+  [ $rc = 2 ] && return 6
+  baca_unit "$BERKAS_UNIT" "${BERKAS_TAMBAHAN[@]}"
+  [ "${#U_ExecStart[@]}" -gt 0 ] || return 1
+  local inst=$INSTANS
+  case "$U_Type" in simple|exec|notify|notify-reload|idle|dbus|forking|oneshot) ;; *) U_Type=simple ;; esac
+  JENIS[$n]=$U_Type; ULANG[$n]=$U_Restart; JEDA[$n]=$(detik "$U_RestartSec"); BATAS[$n]=$(detik "$U_TimeoutStopSec")
+  SISA[$n]=$U_RemainAfterExit; PIDF[$n]=$(spes "$U_PIDFile" "$n" "$inst"); SINYAL[$n]=${U_KillSignal#SIG}; MODE[$n]=$U_KillMode
+  DESK[$n]=$U_Description
+  # shellcheck disable=SC2086
+  { buat_dir /run $U_RuntimeDirectory; buat_dir /var/lib $U_StateDirectory; buat_dir /var/log $U_LogsDirectory
+    buat_dir /var/cache $U_CacheDirectory; buat_dir /etc $U_ConfigurationDirectory; }
+  rm -f "$LD/$n.rc" "$LD/$n.pid"
+  [ -n "${PIDF[$n]}" ] && rm -f "$ROOTFS${PIDF[$n]}"
+  tulis_skrip "$n" "$inst"
+  if [ "$U_Type" = forking ] || [ "$U_Type" = oneshot ]; then PROOT_EXTRA=(); else PROOT_EXTRA=(--kill-on-exit); fi
+  perintah_proot /bin/sh "/run/vpslite/layanan/$n.jalan"
+  catat "$n" "$(pilih "Menyalakan" "Starting") $n"
+  "${CMD[@]}" >> "$LOGD/$n.log" 2>&1 < /dev/null &
+  PP[$n]=$!
+  HENTI[$n]=0
+  [[ " ${URUTAN[*]} " == *" $n "* ]] || URUTAN+=("$n")
+  ubah "$n" activating
+  return 0
+}
+
+# henti NAMA [tanpa-tunggu]
+henti() {
+  local n=$1 p=${PP[$1]:-} m t s pids
+  HENTI[$n]=1
+  unset 'JADWAL[$n]'
+  if ! hidup "$p"; then
+    [ -n "$p" ] && wait "$p" 2>/dev/null
+    unset 'PP[$n]'
+    [ "${KEADAAN[$n]:-}" = failed ] || { KEADAAN[$n]=inactive; HASIL[$n]=success; }
+    tulis_status "$n"
+    return 0
+  fi
+  ubah "$n" deactivating
+  catat "$n" "$(pilih "Menghentikan" "Stopping") $n"
+  m=$(pid_utama "$n")
+  if cari_unit "$n" && baca_unit "$BERKAS_UNIT" "${BERKAS_TAMBAHAN[@]}" && [ "${#U_ExecStop[@]}" -gt 0 ]; then
+    tulis_skrip_perintah "$n" "$INSTANS" henti "$m" "${U_ExecStop[@]}"
+    PROOT_EXTRA=(--kill-on-exit)
+    perintah_proot /bin/sh "/run/vpslite/layanan/$n.henti"
+    timeout -s KILL "$(( ${BATAS[$n]:-10} + 5 ))" "${CMD[@]}" >> "$LOGD/$n.log" 2>&1 < /dev/null
+  fi
+  s=${SINYAL[$n]:-TERM}
+  if hidup "$p"; then
+    case "${MODE[$n]:-control-group}" in
+      none) ;;
+      process) [ -n "$m" ] && kill "-$s" "$m" 2>/dev/null ;;
+      mixed) [ -n "$m" ] && kill "-$s" "$m" 2>/dev/null ;;
+      *) pids=$(anak "$p"); [ -n "$pids" ] && kill "-$s" $pids 2>/dev/null; [ -n "$m" ] && kill "-$s" "$m" 2>/dev/null ;;
+    esac
+  fi
+  t=$(( ${BATAS[$n]:-10} * 5 ))
+  [ "$t" -gt 150 ] && t=150
+  while hidup "$p" && [ "$t" -gt 0 ]; do sleep 0.2; t=$((t - 1)); done
+  if hidup "$p"; then
+    pids=$(anak "$p")
+    [ -n "$pids" ] && kill -KILL $pids 2>/dev/null
+    kill -KILL "$p" 2>/dev/null
+  fi
+  wait "$p" 2>/dev/null
+  unset 'PP[$n]'
+  KEADAAN[$n]=inactive; HASIL[$n]=success; SEJAK[$n]=$(sekarang)
+  tulis_status "$n"
+  catat "$n" "$(pilih "Berhenti" "Stopped") $n"
+}
+
+muat_ulang() {
+  local n=$1 m
+  hidup "${PP[$n]:-}" || return 1
+  m=$(pid_utama "$n")
+  if cari_unit "$n" && baca_unit "$BERKAS_UNIT" "${BERKAS_TAMBAHAN[@]}" && [ "${#U_ExecReload[@]}" -gt 0 ]; then
+    tulis_skrip_perintah "$n" "$INSTANS" muat "$m" "${U_ExecReload[@]}"
+    PROOT_EXTRA=(--kill-on-exit)
+    perintah_proot /bin/sh "/run/vpslite/layanan/$n.muat"
+    timeout -s KILL 60 "${CMD[@]}" >> "$LOGD/$n.log" 2>&1 < /dev/null
+  elif [ -n "$m" ]; then
+    kill -HUP "$m" 2>/dev/null
+  fi
+  return 0
+}
+
+# Layanan PRoot-nya sudah mati: tentukan hasil dan apakah dinyalakan ulang.
+selesai() {
+  local n=$1 p=${PP[$1]} rc=0 ulang=0 t riw=() x
+  wait "$p" 2>/dev/null; rc=$?
+  [ -f "$LD/$n.rc" ] && rc=$(tr -dc 0-9 < "$LD/$n.rc")
+  [ -n "$rc" ] || rc=0
+  # forking: daemon yang mati sendiri sesudah aktif dihitung gagal (kode keluarnya tidak terlihat).
+  [ "${JENIS[$n]}" = forking ] && [ "${KEADAAN[$n]}" = active ] && [ "$rc" = 0 ] && rc=1
+  unset 'PP[$n]'
+  if [ "${HENTI[$n]:-0}" = 1 ]; then KEADAAN[$n]=inactive; HASIL[$n]=success; SEJAK[$n]=$(sekarang); tulis_status "$n"; return; fi
+  if [ "$rc" = 0 ]; then HASIL[$n]=success; elif [ "$rc" -gt 128 ]; then HASIL[$n]=signal; else HASIL[$n]=exit-code; fi
+  catat "$n" "$(pilih "Proses keluar, kode" "Process exited, code") $rc"
+  case "${ULANG[$n]:-no}" in
+    always) ulang=1 ;;
+    on-failure) [ "$rc" != 0 ] && ulang=1 ;;
+    on-abnormal|on-abort|on-watchdog) [ "$rc" -gt 128 ] && ulang=1 ;;
+  esac
+  [ "${JENIS[$n]}" = oneshot ] && ulang=0
+  if [ "$ulang" = 1 ]; then
+    t=$(sekarang)
+    for x in ${RIWAYAT[$n]:-}; do [ $((t - x)) -lt 60 ] && riw+=("$x"); done
+    if [ "${#riw[@]}" -ge 5 ]; then
+      KEADAAN[$n]=failed; HASIL[$n]=start-limit-hit; SEJAK[$n]=$t; tulis_status "$n"
+      catat "$n" "$(pilih "Terlalu sering mati, berhenti mencoba. Perbaiki lalu: systemctl restart" "Crashing too often, giving up. Fix it, then: systemctl restart") ${n%.service}"
+      return
+    fi
+    riw+=("$t"); RIWAYAT[$n]="${riw[*]}"
+    JADWAL[$n]=$(( t + ${JEDA[$n]:-1} ))
+    KEADAAN[$n]=activating; tulis_status "$n"
+    return
+  fi
+  if [ "$rc" = 0 ]; then KEADAAN[$n]=inactive; else KEADAAN[$n]=failed; fi
+  SEJAK[$n]=$(sekarang); tulis_status "$n"
+}
+
+periksa() {
+  local n p t
+  t=$(sekarang)
+  for n in "${!PP[@]}"; do
+    p=${PP[$n]}
+    if ! hidup "$p"; then
+      if [ "${JENIS[$n]}" = oneshot ] && [ "$(cat "$LD/$n.rc" 2>/dev/null)" = 0 ]; then
+        wait "$p" 2>/dev/null; unset 'PP[$n]'
+        if nyala "${SISA[$n]:-no}"; then KEADAAN[$n]=active; else KEADAAN[$n]=inactive; fi
+        HASIL[$n]=success; SEJAK[$n]=$t; tulis_status "$n"
+        continue
+      fi
+      selesai "$n"
+      continue
+    fi
+    if [ "${KEADAAN[$n]}" = activating ]; then
+      case "${JENIS[$n]}" in
+        forking) [ -f "$LD/$n.rc" ] && { ubah "$n" active; catat "$n" "$(pilih "Menyala" "Started") $n"; } ;;
+        oneshot) ;;
+        *) [ $((t - ${SEJAK[$n]:-t})) -ge 1 ] && { ubah "$n" active; catat "$n" "$(pilih "Menyala" "Started") $n"; } ;;
+      esac
+    fi
+  done
+  for n in "${!JADWAL[@]}"; do
+    if [ "${JADWAL[$n]}" -le "$t" ]; then unset 'JADWAL[$n]'; mulai "$n" >/dev/null; fi
+  done
+}
+
+# Tunggu sampai layanan tidak lagi "activating" (maks DETIK).
+tunggu_aktif() {
+  local n=$1 i=$(( $2 * 5 ))
+  while [ "$i" -gt 0 ]; do
+    periksa
+    [ "${KEADAAN[$n]:-}" = activating ] || break
+    sleep 0.2; i=$((i - 1))
+  done
+}
+
+pesan_mulai() {
+  local n=$1 rc=$2
+  case $rc in
+    3) pilih "$n tidak bisa jalan di VPS Lite (butuh kernel/systemd asli). SSH sudah disediakan VPS Lite." \
+             "$n cannot run on VPS Lite (needs a real kernel/systemd). SSH is already provided by VPS Lite." ;;
+    5) pilih "Unit $n tidak ditemukan." "Unit $n not found." ;;
+    6) pilih "Unit $n di-mask." "Unit $n is masked." ;;
+    1) pilih "Unit $n tidak punya ExecStart." "Unit $n has no ExecStart." ;;
+  esac
+}
+
+cadangan_daftar() {
+  local d nama ada=0
+  for d in "$DATA/cadangan"/rootfs-*; do
+    [ -d "$d" ] || continue
+    ada=1
+    nama=${d##*/}
+    printf '%s  %s  %s\n' "$nama" "$(cat "$d.distro" 2>/dev/null || echo ?)" "$(du -sh "$d" 2>/dev/null | cut -f1)"
+  done
+  [ "$ada" = 1 ] || pilih "Belum ada cadangan." "No backups yet."
+}
+
+nama_cadangan_ok() { [[ "$1" =~ ^rootfs-[A-Za-z0-9._-]+$ ]] && [ -d "$DATA/cadangan/$1" ]; }
+
+minta_mulai_ulang() {
+  printf '%s\n' "$1" > "$RUN/pasang-ulang"
+  local p; p=$(cat "$RUN/mulai.pid" 2>/dev/null)
+  [ -n "$p" ] && kill -USR1 "$p" 2>/dev/null
+}
+
+# Satu permintaan dari dalam VPS. Jawaban: baris 1 = kode, sisanya pesan.
+layani() {
+  local f=$1 id aksi n rc=0 out="" kata
+  id=${f##*/}; id=${id%.minta}
+  read -r aksi n kata < "$f" || true
+  rm -f "$f"
+  n=${n:-}
+  case "$aksi" in
+    start)
+      n=$(normal "$n"); mulai "$n"; rc=$?
+      if [ $rc = 0 ]; then
+        tunggu_aktif "$n" 15
+        case "${KEADAAN[$n]:-}" in active|inactive) rc=0 ;; activating) rc=0 ;; *) rc=1; out=$(pilih "Gagal menyalakan $n. Lihat: journalctl -u ${n%.service}" "Failed to start $n. See: journalctl -u ${n%.service}") ;; esac
+      else out=$(pesan_mulai "$n" $rc); fi ;;
+    stop) n=$(normal "$n"); henti "$n" ;;
+    restart|reload-or-restart|try-restart|try-reload-or-restart|condrestart)
+      n=$(normal "$n")
+      if [[ "$aksi" == try* || "$aksi" == condrestart ]] && ! hidup "${PP[$n]:-}"; then :
+      elif [[ "$aksi" == *reload* ]] && hidup "${PP[$n]:-}"; then muat_ulang "$n"
+      else
+        henti "$n"; HENTI[$n]=0; mulai "$n"; rc=$?
+        if [ $rc = 0 ]; then tunggu_aktif "$n" 15; [ "${KEADAAN[$n]:-}" = failed ] && { rc=1; out=$(pilih "Gagal menyalakan $n." "Failed to start $n."); }
+        else out=$(pesan_mulai "$n" $rc); fi
+      fi ;;
+    reload) n=$(normal "$n"); muat_ulang "$n" || { rc=1; out=$(pilih "$n tidak sedang jalan." "$n is not running."); } ;;
+    kill) n=$(normal "$n"); [ -n "${PP[$n]:-}" ] && { local pids; pids=$(anak "${PP[$n]}"); [ -n "$pids" ] && kill -TERM $pids 2>/dev/null; } ;;
+    sandi)
+      local pw; pw=$(sandi_acak)
+      if [ -n "$pw" ] && atur_hash_root "$(hash_sandi "$pw")"; then out="$pw"; else rc=1; fi ;;
+    pasang-ulang)
+      if kenali_distro "$n"; then minta_mulai_ulang "$n"; else rc=1; out=$(pilih "Distro '$n' tidak dikenal." "Unknown distro '$n'."); fi ;;
+    pulihkan)
+      if nama_cadangan_ok "$n"; then minta_mulai_ulang "cadangan:$n"; else rc=1; out=$(pilih "Cadangan '$n' tidak ada." "Backup '$n' does not exist."); fi ;;
+    cadangan-daftar) out=$(cadangan_daftar) ;;
+    cadangan-hapus)
+      if nama_cadangan_ok "$n"; then
+        find "$DATA/cadangan/$n" -type d ! -perm -u=rwx -exec chmod u+rwx {} + 2>/dev/null
+        rm -rf "${DATA:?}/cadangan/$n" "$DATA/cadangan/$n.distro"
+        out=$(pilih "Cadangan $n dihapus." "Backup $n deleted.")
+      else rc=1; out=$(pilih "Cadangan '$n' tidak ada." "Backup '$n' does not exist."); fi ;;
+    *) rc=1; out="?" ;;
+  esac
+  printf '%s\n%s\n' "$rc" "$out" > "$MINTA/$id.jawab.baru"
+  mv -f "$MINTA/$id.jawab.baru" "$MINTA/$id.jawab"
+}
+
+# Unit yang di-enable.
+daftar_enable() {
+  local f n
+  declare -A lihat=()
+  for f in "$ROOTFS"/etc/systemd/system/{multi-user,default,graphical}.target.wants/*.service; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    n=${f##*/}
+    [ -n "${lihat[$n]:-}" ] && continue
+    lihat[$n]=1
+    diblokir "$n" || printf '%s\n' "$n"
+  done | sort
+}
+
+# --- mulai ---
+while IFS= read -r n; do
+  [ -n "$n" ] && mulai "$n" >/dev/null
+done < <(daftar_enable)
+
+putaran=0
+while [ "$SELESAI" = 0 ]; do
+  printf '%(%s)T\n' -1 > "$RUN/detak"
+  for f in "$MINTA"/*.minta; do [ -f "$f" ] && layani "$f"; done
+  periksa
+  putaran=$((putaran + 1))
+  if [ $((putaran % 240)) = 0 ]; then
+    for f in "$LOGD"/*.log; do
+      [ -f "$f" ] || continue
+      if [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -gt 5242880 ]; then
+        tail -c 1048576 "$f" > "$f.potong" && cat "$f.potong" > "$f"; rm -f "$f.potong"
+      fi
+    done
+  fi
+  sleep 0.5
+done
+
+# Server dihentikan: matikan layanan, urutan terbalik.
+for ((i = ${#URUTAN[@]} - 1; i >= 0; i--)); do
+  n=${URUTAN[$i]}
+  hidup "${PP[$n]:-}" && henti "$n"
+done
+rm -f "$RUN/detak" "$RUN/layanan.pid"
+exit 0

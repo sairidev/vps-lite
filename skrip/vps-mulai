@@ -1,0 +1,218 @@
+#!/bin/bash
+# Perintah startup egg VPS Lite.
+#   SSH (Dropbear, di luar PRoot) di port utama server -> shell vps-masuk -> PRoot.
+#   Pengelola layanan (vps-layanan), pemantau /proc palsu + sandi (vpslite pantau),
+#   konsol panel seperti terminal (vpslite konsol + tmux).
+set -u
+. /opt/vpslite/lib.sh
+cd "$VPS_HOME" || exit 1
+
+PORT="${SERVER_PORT:-2222}"
+RUN="$DATA/run"
+mkdir -p "$RUN" "$DATA/tmp" "$DATA/proc" "$DATA/akun" "$DATA/kunci" "$DATA/log" "$DATA/cadangan" "$TMPV"
+chmod 1777 "$DATA/tmp" 2>/dev/null
+printf '%s\n' "$BAHASA" > "$RUN/bahasa"
+echo $$ > "$RUN/mulai.pid"
+date +%s > "$RUN/mulai"
+[ -t 0 ] && stty -echo 2>/dev/null
+
+# --- 1. sistem ---
+if ! rootfs_ok; then
+  info "Sistem belum terpasang, memasang sekarang..." "The system is not installed yet, installing now..."
+  /usr/local/bin/vps-pasang || { galat "Pemasangan gagal. Nyalakan ulang server untuk mencoba lagi." "Install failed. Restart the server to try again."; exit 1; }
+fi
+DISTRO_SEKARANG=$(cat "$DATA/distro" 2>/dev/null || echo "${DISTRO:-?}")
+kenali_distro "$DISTRO_SEKARANG" || NAMA_DISTRO=$DISTRO_SEKARANG
+if [ ! -w "$ROOTFS/etc" ]; then
+  galat "Folder sistem bukan milik server. Admin: aktifkan check_permissions_on_boot di Wings, atau Reinstall server." \
+        "The system folder is not owned by the server. Admin: enable check_permissions_on_boot in Wings, or reinstall the server."
+  exit 1
+fi
+siapkan_rootfs
+printf '%s\n' "$DISTRO_SEKARANG" > "$RUN/distro-sekarang"
+for k in "${DISTRO_SEMUA[@]}"; do kenali_distro "$k"; printf '  %-22s %s\n' "$k" "$NAMA_DISTRO"; done > "$RUN/distro.txt"
+kenali_distro "$DISTRO_SEKARANG" || NAMA_DISTRO=$DISTRO_SEKARANG
+
+# --- 2. sandi dan kunci ---
+SANDI_BARU=""
+if [ -n "${ROOT_PASSWORD:-}" ]; then
+  cap=$(printf '%s' "$ROOT_PASSWORD" | sha256sum | cut -d' ' -f1)
+  if [ "$(cat "$DATA/sandi.cap" 2>/dev/null)" != "$cap" ] || root_terkunci; then
+    atur_hash_root "$(hash_sandi "$ROOT_PASSWORD")" && printf '%s\n' "$cap" > "$DATA/sandi.cap"
+  fi
+elif root_terkunci; then
+  SANDI_BARU=$(sandi_acak)
+  atur_hash_root "$(hash_sandi "$SANDI_BARU")"
+fi
+if [ -n "${SSH_PUBLIC_KEY:-}" ]; then
+  ak="$ROOTFS/root/.ssh/authorized_keys"
+  touch "$ak"; chmod 600 "$ak"
+  printf '%s\n' "$SSH_PUBLIC_KEY" | tr -d '\r' | while IFS= read -r baris; do
+    [ -n "$baris" ] && ! grep -qxF "$baris" "$ak" && printf '%s\n' "$baris" >> "$ak"
+  done
+fi
+for t in ed25519 rsa ecdsa; do
+  k="$DATA/kunci/dropbear_${t}_host_key"
+  if [ ! -s "$k" ]; then
+    case $t in rsa) /opt/vpslite/dropbear/dropbearkey -t rsa -s 3072 -f "$k" >/dev/null 2>&1 ;;
+                *) /opt/vpslite/dropbear/dropbearkey -t "$t" -f "$k" >/dev/null 2>&1 ;; esac
+  fi
+  chmod 600 "$k" 2>/dev/null
+done
+
+# --- 3. layanan latar ---
+PANTAU_ARGS=(--memori-mb "${SERVER_MEMORY:-0}")
+nyala "${SANDI_SSH:-1}" || PANTAU_ARGS+=(--sandi=false)
+vpslite pantau "${PANTAU_ARGS[@]}" --sekali >/dev/null 2>&1
+mulai_pantau() { vpslite pantau "${PANTAU_ARGS[@]}" >> "$DATA/log/pantau.log" 2>&1 < /dev/null & PANTAU_PID=$!; }
+mulai_pantau
+
+DB_ARGS=(-F -E -p "0.0.0.0:$PORT" -P "$TMPV/dropbear.pid" -K 30 -T 5)
+for t in ed25519 rsa ecdsa; do [ -s "$DATA/kunci/dropbear_${t}_host_key" ] && DB_ARGS+=(-r "$DATA/kunci/dropbear_${t}_host_key"); done
+nyala "${IZIN_TEROWONGAN:-0}" || DB_ARGS+=(-j -k)
+nyala "${SANDI_SSH:-1}" || DB_ARGS+=(-s)
+mulai_ssh() {
+  : > "$DATA/log/ssh.log.baru" 2>/dev/null
+  [ -f "$DATA/log/ssh.log" ] && tail -n 2000 "$DATA/log/ssh.log" > "$DATA/log/ssh.log.baru" 2>/dev/null
+  mv -f "$DATA/log/ssh.log.baru" "$DATA/log/ssh.log" 2>/dev/null
+  /opt/vpslite/dropbear/dropbear "${DB_ARGS[@]}" >> "$DATA/log/ssh.log" 2>&1 < /dev/null &
+  SSH_PID=$!
+}
+mulai_ssh
+siap=0
+for _ in $(seq 1 40); do
+  (exec 9<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { siap=1; break; }
+  kill -0 "$SSH_PID" 2>/dev/null || break
+  sleep 0.25
+done
+if [ "$siap" != 1 ]; then
+  galat "Server SSH gagal jalan di port $PORT." "The SSH server failed to start on port $PORT."
+  tail -n 5 "$DATA/log/ssh.log" 2>/dev/null
+  exit 1
+fi
+
+mulai_layanan() { /usr/local/bin/vps-layanan >> "$DATA/log/layanan.log" 2>&1 < /dev/null & LAYANAN_PID=$!; }
+mulai_layanan
+
+# --- 4. alamat dan banner ---
+ip_publik() {
+  [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+  local a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]}
+  case "$a" in 0|10|127) return 1 ;; esac
+  [ "$a" -ge 224 ] && return 1
+  [ "$a" = 169 ] && [ "$b" = 254 ] && return 1
+  [ "$a" = 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ] && return 1
+  [ "$a" = 192 ] && [ "$b" = 168 ] && return 1
+  [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ] && return 1
+  return 0
+}
+# ALAMAT_SSH: "domain" atau "lokasi=domain,lokasi2=domain2" (lokasi = P_SERVER_LOCATION).
+alamat() {
+  local peta="${ALAMAT_SSH:-}" lok="${P_SERVER_LOCATION:-}" bagian k v svc ip
+  if [ -n "$peta" ]; then
+    if [[ "$peta" != *=* ]]; then printf '%s\n' "$peta"; return; fi
+    IFS=',' read -ra bagian <<< "$peta"
+    for kv in "${bagian[@]}"; do
+      k=${kv%%=*}; v=${kv#*=}
+      k=$(echo "$k" | tr -d ' '); v=$(echo "$v" | tr -d ' ')
+      if [ -n "$lok" ] && [ "${k,,}" = "${lok,,}" ]; then printf '%s\n' "$v"; return; fi
+    done
+  fi
+  if ip_publik "${SERVER_IP:-}"; then printf '%s\n' "$SERVER_IP"; return; fi
+  for svc in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
+    ip=$(curl -4 -fsS --max-time 4 "$svc" 2>/dev/null | tr -d '[:space:]')
+    if ip_publik "$ip"; then printf '%s\n' "$ip"; return; fi
+  done
+}
+HOST=$(alamat)
+H=${HOST:-$(pilih "<alamat-server>" "<server-address>")}
+RAM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' "$DATA/proc/meminfo" 2>/dev/null)
+CPU_N=$(grep -c '^processor' "$DATA/proc/cpuinfo" 2>/dev/null)
+masuk=$(pilih "sandi root" "root password")
+nyala "${SANDI_SSH:-1}" || masuk=$(pilih "kunci SSH saja" "SSH key only")
+{
+  pilih "VPS Lite · $NAMA_DISTRO" "VPS Lite · $NAMA_DISTRO"
+  echo "  SSH   : ssh root@$H -p $PORT"
+  echo "  SFTP  : sftp -P $PORT root@$H"
+  pilih "  Masuk : $masuk" "  Login : $masuk"
+  echo "  RAM   : ${RAM_MB:-?} MB · CPU: ${CPU_N:-?}"
+  [ -z "$HOST" ] && pilih "  Alamat server ada di tab Network panel." "  The server address is in the panel's Network tab."
+} > "$RUN/info.txt"
+
+C=$'\033[36m'; W=$'\033[1;37m'; Y=$'\033[1;33m'; N=$'\033[0m'
+echo
+echo "${C}╭──────────────────────────────────────────────╮${N}"
+sed "s/^/${C}│${N} /" "$RUN/info.txt"
+if [ -n "$SANDI_BARU" ]; then
+  echo "${C}│${N} ${Y}$(pilih "Sandi root" "Root password"): $SANDI_BARU${N}"
+  echo "${C}│${N} $(pilih "(catat sekarang; ganti dengan: passwd)" "(write it down; change it with: passwd)")"
+fi
+echo "${C}╰──────────────────────────────────────────────╯${N}"
+echo "${W}● VPS Lite online${N} · $(pilih "ketik !bantuan untuk tombol, vps untuk perintah" "type !help for keys, vps for commands")"
+echo
+
+# --- 5. konsol panel ---
+FIFO="$TMPV/layar.fifo"
+rm -f "$FIFO"; mkfifo "$FIFO"
+UKURAN="${UKURAN_KONSOL:-100x30}"
+LEBAR=${UKURAN%%x*}; TINGGI=${UKURAN##*x}
+[[ "$LEBAR" =~ ^[0-9]+$ ]] || LEBAR=100
+[[ "$TINGGI" =~ ^[0-9]+$ ]] || TINGGI=30
+exec 3<&0
+mulai_konsol() {
+  TERM=xterm-256color vpslite konsol --socket "$TMPV/tmux.sock" --conf "$OPT/tmux.conf" --fifo "$FIFO" \
+    --info "$RUN/info.txt" --bahasa "$BAHASA" --lebar "$LEBAR" --tinggi "$TINGGI" -- /usr/local/bin/vps-masuk <&3 &
+  KONSOL_PID=$!
+}
+mulai_konsol
+
+# --- 6. jaga sampai dihentikan ---
+BERHENTI=0; PASANG_ULANG=0
+trap 'BERHENTI=1' INT TERM
+trap 'PASANG_ULANG=1' USR1
+
+matikan_semua() {
+  kill "$KONSOL_PID" 2>/dev/null
+  tmux -S "$TMPV/tmux.sock" kill-server 2>/dev/null
+  kill -TERM "$LAYANAN_PID" 2>/dev/null
+  local i=0
+  while kill -0 "$LAYANAN_PID" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+  kill -KILL "$LAYANAN_PID" 2>/dev/null
+  kill "$SSH_PID" "$PANTAU_PID" 2>/dev/null
+  pkill -TERM -f '^/opt/vpslite/dropbear/dropbear' 2>/dev/null   # sesi SSH yang masih terbuka
+  sleep 1
+  pkill -KILL -x proot 2>/dev/null
+  wait 2>/dev/null
+}
+
+while :; do
+  sleep 3 & wait $! 2>/dev/null
+  if [ "$BERHENTI" = 1 ]; then
+    info "Mematikan VPS..." "Shutting down the VPS..."
+    matikan_semua
+    exit 0
+  fi
+  if [ "$PASANG_ULANG" = 1 ]; then
+    target=$(cat "$RUN/pasang-ulang" 2>/dev/null); rm -f "$RUN/pasang-ulang"
+    info "Pasang ulang: mematikan layanan..." "Reinstall: stopping services..."
+    matikan_semua
+    case "$target" in
+      cadangan:*)
+        nama=${target#cadangan:}
+        if [ -d "$DATA/cadangan/$nama" ]; then
+          lama=$(cat "$DATA/distro" 2>/dev/null || echo lama)
+          simpan="rootfs-$lama-$(date +%Y%m%d-%H%M%S)"
+          mv "$ROOTFS" "$DATA/cadangan/$simpan" && printf '%s\n' "$lama" > "$DATA/cadangan/$simpan.distro"
+          mv "$DATA/cadangan/$nama" "$ROOTFS"
+          cp "$DATA/cadangan/$nama.distro" "$DATA/distro" 2>/dev/null; rm -f "$DATA/cadangan/$nama.distro"
+          info "Sistem dipulihkan dari $nama (sistem sebelumnya: $simpan)." "System restored from $nama (previous system: $simpan)."
+        fi ;;
+      *) /usr/local/bin/vps-pasang --ganti --distro "$target" || galat "Pasang ulang gagal." "Reinstall failed." ;;
+    esac
+    exec /usr/local/bin/vps-mulai
+  fi
+  kill -0 "$SSH_PID" 2>/dev/null || { galat "SSH berhenti, menyalakan ulang..." "SSH stopped, restarting..."; mulai_ssh; }
+  kill -0 "$LAYANAN_PID" 2>/dev/null || { galat "Pengelola layanan berhenti, menyalakan ulang..." "Service manager stopped, restarting..."; mulai_layanan; }
+  kill -0 "$PANTAU_PID" 2>/dev/null || mulai_pantau
+  kill -0 "$KONSOL_PID" 2>/dev/null || mulai_konsol
+done

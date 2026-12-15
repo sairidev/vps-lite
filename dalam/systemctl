@@ -1,0 +1,211 @@
+#!/bin/sh
+# systemctl tiruan VPS Lite. Layanan dijalankan pengelola layanan VPS Lite, bukan systemd.
+. /usr/local/lib/vpslite/umum.sh
+
+TENANG=0; SEKARANG=0; NILAI=0; SEMUA=0; PROP=""; PERINTAH=""; NAMA=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -q|--quiet) TENANG=1 ;;
+    --now) SEKARANG=1 ;;
+    --value) NILAI=1 ;;
+    -a|--all) SEMUA=1 ;;
+    -p|--property) PROP="$PROP ${2:-}"; shift ;;
+    --property=*) PROP="$PROP ${1#*=}" ;;
+    -t|--type|-n|--lines|-o|--output|--state|--signal|-s|--kill-whom|--root|-H|--host|-M|--machine) shift ;;
+    --user) galat "Mode --user tidak didukung di VPS Lite." "--user mode is not supported on VPS Lite."; exit 1 ;;
+    --version) echo "systemd 255 (vps-lite)"; exit 0 ;;
+    -h|--help) PERINTAH=help ;;
+    -*) ;;
+    *) if [ -z "$PERINTAH" ]; then PERINTAH=$1; else NAMA="$NAMA $1"; fi ;;
+  esac
+  shift
+done
+PROP=$(echo "$PROP" | tr ',' ' ')
+[ -n "$PERINTAH" ] || PERINTAH=list-units
+
+catatan_mati() {
+  [ "$TENANG" = 1 ] || galat "Catatan: pengelola layanan belum jalan; $1 akan diproses saat VPS menyala." \
+                            "Note: the service manager is not running; $1 will be handled when the VPS starts."
+}
+
+aksi_layanan() { # aksi_layanan AKSI NAMA...
+  _a=$1; shift; _rc=0
+  for _x in "$@"; do
+    _u=$(normal "$_x")
+    case "$_u" in
+      *.service) ;;
+      *.target|*.socket|*.timer|*.path) continue ;;
+      *) galat "Jenis unit $_u tidak didukung." "Unit type $_u is not supported."; _rc=1; continue ;;
+    esac
+    minta "$_a" "$_u"; _r=$?
+    if [ "$_r" = 99 ]; then catatan_mati "$_u"; continue; fi
+    [ "$_r" = 0 ] || _rc=$_r
+  done
+  return $_rc
+}
+
+target_unit() { # target WantedBy unit, bawaan multi-user.target
+  _w=$(nilai_unit "$1" Install WantedBy)
+  [ -n "$_w" ] || _w=$(nilai_unit "$1" Install RequiredBy)
+  printf '%s\n' "${_w:-multi-user.target}"
+}
+
+aktifkan() {
+  _rc=0
+  for _x in "$@"; do
+    _u=$(normal "$_x")
+    _f=$(cari_unit "$_u"); _c=$?
+    if [ "$_c" = 2 ]; then galat "Unit $_u di-mask." "Unit $_u is masked."; _rc=1; continue; fi
+    if [ "$_c" != 0 ]; then galat "Unit file $_u does not exist." "Unit file $_u does not exist."; _rc=1; continue; fi
+    case "$_u" in *.service) ;; *) continue ;; esac
+    _asli=$_f
+    case "$_u" in *@?*.service) _asli=$(cari_unit "${_u%%@*}@.service") ;; esac
+    for _t in $(target_unit "$_f"); do
+      mkdir -p "/etc/systemd/system/$_t.wants"
+      if [ ! -e "/etc/systemd/system/$_t.wants/$_u" ]; then
+        ln -sf "$_asli" "/etc/systemd/system/$_t.wants/$_u"
+        [ "$TENANG" = 1 ] || echo "Created symlink /etc/systemd/system/$_t.wants/$_u → $_asli."
+      fi
+    done
+  done
+  return $_rc
+}
+
+nonaktifkan() {
+  for _x in "$@"; do
+    _u=$(normal "$_x")
+    for _w in /etc/systemd/system/*.wants/"$_u"; do
+      if [ -e "$_w" ] || [ -L "$_w" ]; then rm -f "$_w"; [ "$TENANG" = 1 ] || echo "Removed \"$_w\"."; fi
+    done
+  done
+  return 0
+}
+
+status_berkas() { # enabled|disabled|static|masked|not-found
+  _f=$(cari_unit "$1"); _c=$?
+  [ "$_c" = 2 ] && { echo masked; return; }
+  [ "$_c" = 0 ] || { echo not-found; return; }
+  if di_enable "$1"; then echo enabled; return; fi
+  if [ -z "$(nilai_unit "$_f" Install WantedBy)$(nilai_unit "$_f" Install RequiredBy)$(nilai_unit "$_f" Install Alias)" ]; then echo static; else echo disabled; fi
+}
+
+sub_keadaan() {
+  case "$1" in
+    active) if [ "$(status_unit "$2" jenis)" = oneshot ]; then echo exited; else echo running; fi ;;
+    activating) echo start ;;
+    deactivating) echo stop-sigterm ;;
+    failed) echo failed ;;
+    *) echo dead ;;
+  esac
+}
+
+waktu() { [ -n "$1" ] && date -d "@$1" '+%a %Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date -r "$1" 2>/dev/null; }
+
+tampil_status() {
+  _u=$(normal "$1")
+  _f=$(cari_unit "$_u"); _c=$?
+  if [ "$_c" = 1 ] && [ ! -r "$VR/layanan/$_u.status" ]; then galat "Unit $_u could not be found." "Unit $_u could not be found."; return 4; fi
+  _k=$(keadaan "$_u"); _ds=$(status_unit "$_u" deskripsi)
+  [ -n "$_ds" ] || { [ "$_c" = 0 ] && _ds=$(nilai_unit "$_f" Unit Description); }
+  case "$_k" in active) _bul='\033[32m●\033[0m' ;; failed) _bul='\033[31m×\033[0m' ;; *) _bul='○' ;; esac
+  printf "$_bul %s - %s\n" "$_u" "${_ds:-$_u}"
+  if [ "$_c" = 2 ]; then echo "     Loaded: masked"; else echo "     Loaded: loaded ($_f; $(status_berkas "$_u"))"; fi
+  _s=$(status_unit "$_u" sejak); _h=$(status_unit "$_u" hasil)
+  _ket=""; [ "$_k" = failed ] && _ket=" (Result: ${_h:-exit-code})"
+  echo "     Active: $_k ($(sub_keadaan "$_k" "$_u"))$_ket${_s:+ since $(waktu "$_s")}"
+  _p=$(status_unit "$_u" pid); [ -n "$_p" ] && echo "   Main PID: $_p"
+  if [ -r "$LOGV/$_u.log" ]; then echo; tail -n 10 "$LOGV/$_u.log"; fi
+  case "$_k" in active) return 0 ;; *) return 3 ;; esac
+}
+
+daftar_unit() {
+  [ "$TENANG" = 1 ] || printf '  %-40s %-7s %-10s %-9s %s\n' UNIT LOAD ACTIVE SUB DESCRIPTION
+  {
+    for _s in "$VR"/layanan/*.status; do [ -f "$_s" ] && basename "$_s" .status; done
+    for _w in /etc/systemd/system/*.wants/*.service; do [ -e "$_w" ] && basename "$_w"; done
+  } | sort -u | while read -r _u; do
+    _k=$(keadaan "$_u")
+    [ "$SEMUA" = 1 ] || [ "$_k" != inactive ] || di_enable "$_u" || continue
+    _ds=$(status_unit "$_u" deskripsi)
+    printf '  %-40s %-7s %-10s %-9s %s\n' "$_u" loaded "$_k" "$(sub_keadaan "$_k" "$_u")" "$_ds"
+  done
+}
+
+daftar_berkas() {
+  [ "$TENANG" = 1 ] || printf '%-45s %s\n' "UNIT FILE" STATE
+  for _d in $DIR_UNIT; do for _f in "$_d"/*.service; do [ -e "$_f" ] && basename "$_f"; done; done | sort -u | while read -r _u; do
+    printf '%-45s %s\n' "$_u" "$(status_berkas "$_u")"
+  done
+}
+
+tampil_prop() {
+  _u=$(normal "$1")
+  _k=$(keadaan "$_u")
+  _f=$(cari_unit "$_u"); _c=$?
+  case "$_c" in 0) _l=loaded ;; 2) _l=masked ;; *) _l=not-found ;; esac
+  for _p in ${PROP:-Id LoadState ActiveState SubState MainPID UnitFileState Description}; do
+    case "$_p" in
+      Id|Names) _v=$_u ;;
+      LoadState) _v=$_l ;;
+      ActiveState) _v=$_k ;;
+      SubState) _v=$(sub_keadaan "$_k" "$_u") ;;
+      MainPID|ExecMainPID) _v=$(status_unit "$_u" pid); _v=${_v:-0} ;;
+      UnitFileState) _v=$(status_berkas "$_u") ;;
+      Description) _v=$(status_unit "$_u" deskripsi) ;;
+      FragmentPath) _v=$_f ;;
+      Result) _v=$(status_unit "$_u" hasil); _v=${_v:-success} ;;
+      *) _v="" ;;
+    esac
+    if [ "$NILAI" = 1 ]; then echo "$_v"; else echo "$_p=$_v"; fi
+  done
+}
+
+# shellcheck disable=SC2086
+set -- $NAMA
+case "$PERINTAH" in
+  start|stop|restart|reload|try-restart|reload-or-restart|try-reload-or-restart|condrestart|force-reload|kill)
+    [ $# -gt 0 ] || { galat "Nama unit belum diisi." "Unit name missing."; exit 1; }
+    a=$PERINTAH; [ "$a" = force-reload ] && a=reload-or-restart
+    aksi_layanan "$a" "$@" ;;
+  enable)
+    aktifkan "$@" || exit 1
+    [ "$SEKARANG" = 1 ] && aksi_layanan start "$@"
+    exit 0 ;;
+  disable)
+    nonaktifkan "$@"
+    [ "$SEKARANG" = 1 ] && aksi_layanan stop "$@"
+    exit 0 ;;
+  reenable) nonaktifkan "$@"; aktifkan "$@" ;;
+  mask)
+    for x in "$@"; do u=$(normal "$x"); ln -sf /dev/null "/etc/systemd/system/$u"; echo "Created symlink /etc/systemd/system/$u → /dev/null."; done
+    [ "$SEKARANG" = 1 ] && aksi_layanan stop "$@"; exit 0 ;;
+  unmask)
+    for x in "$@"; do u=$(normal "$x"); [ "$(readlink "/etc/systemd/system/$u")" = /dev/null ] && rm -f "/etc/systemd/system/$u" && echo "Removed \"/etc/systemd/system/$u\"."; done; exit 0 ;;
+  is-active)
+    rc=3; for x in "$@"; do k=$(keadaan "$(normal "$x")"); [ "$TENANG" = 1 ] || echo "$k"; [ "$k" = active ] && rc=0; done; exit $rc ;;
+  is-failed)
+    rc=1; for x in "$@"; do k=$(keadaan "$(normal "$x")"); [ "$TENANG" = 1 ] || echo "$k"; [ "$k" = failed ] && rc=0; done; exit $rc ;;
+  is-enabled)
+    rc=1; for x in "$@"; do s=$(status_berkas "$(normal "$x")"); [ "$TENANG" = 1 ] || echo "$s"; case "$s" in enabled|static) rc=0 ;; esac; done; exit $rc ;;
+  status)
+    if [ $# -eq 0 ]; then daftar_unit; exit 0; fi
+    rc=0; for x in "$@"; do tampil_status "$x" || rc=$?; echo; done; exit $rc ;;
+  list-units|list-units-files-x) daftar_unit ;;
+  list-unit-files) daftar_berkas ;;
+  show) if [ $# -eq 0 ]; then echo "Version=255"; echo "SystemState=running"; else for x in "$@"; do tampil_prop "$x"; done; fi ;;
+  cat)
+    for x in "$@"; do u=$(normal "$x"); f=$(cari_unit "$u") || { galat "No files found for $u." "No files found for $u."; exit 1; }
+      echo "# $f"; cat "$(jalur_nyata "$f")"; done ;;
+  is-system-running) echo running ;;
+  get-default) echo multi-user.target ;;
+  daemon-reload|daemon-reexec|reset-failed|preset|preset-all|set-default|set-environment|unset-environment|import-environment|revert|link|add-wants|start-limit-reset) exit 0 ;;
+  list-timers|list-sockets|list-jobs|list-dependencies) exit 0 ;;
+  reboot|poweroff|halt|suspend|hibernate|kexec|default|rescue|emergency|isolate)
+    pilih "VPS Lite tidak bisa $PERINTAH dari dalam. Pakai tombol Restart/Stop di panel." \
+          "VPS Lite cannot $PERINTAH from inside. Use the Restart/Stop button in the panel."
+    exit 1 ;;
+  help)
+    pilih "systemctl VPS Lite: start stop restart reload enable disable status is-active is-enabled list-units list-unit-files mask unmask cat show" \
+          "VPS Lite systemctl: start stop restart reload enable disable status is-active is-enabled list-units list-unit-files mask unmask cat show" ;;
+  *) galat "Perintah systemctl '$PERINTAH' tidak didukung di VPS Lite." "systemctl command '$PERINTAH' is not supported on VPS Lite."; exit 1 ;;
+esac
