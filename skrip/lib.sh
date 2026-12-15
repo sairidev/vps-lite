@@ -32,11 +32,12 @@ shell_root() {
 
 cari_sftp() {
   local p
+  # Utama: sftp-server bawaan image (terikat di /usr/local/lib/vpslite). sftp-server distro gagal di PRoot
+  # ("unable to make the process undumpable"), jadi hanya dipakai bila yang bawaan tidak ada.
+  if [ -x "$OPT/dalam/sftp-server" ]; then printf '%s\n' /usr/local/lib/vpslite/sftp-server; return 0; fi
   for p in /usr/lib/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/openssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do
     if [ -x "$ROOTFS$p" ]; then printf '%s\n' "$p"; return 0; fi
   done
-  # Cadangan: sftp-server statis bawaan image (terikat di /usr/local/lib/vpslite).
-  if [ -x "$OPT/dalam/sftp-server" ]; then printf '%s\n' /usr/local/lib/vpslite/sftp-server; return 0; fi
   return 1
 }
 

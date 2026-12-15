@@ -41,9 +41,13 @@ RUN git clone https://github.com/mkj/dropbear /src/dropbear \
  && install -D dropbearkey /out/dropbear/dropbearkey \
  && test "$(readelf -d /out/dropbear/dropbear | grep -c NEEDED)" = "0"
 
-# sftp-server statis: dipakai bila distro di VPS belum punya sftp-server (scp, VS Code Remote).
+# sftp-server statis untuk SFTP/scp/VS Code Remote. PRoot menolak prctl(PR_SET_DUMPABLE) (supaya proses
+# tetap bisa di-trace), dan sftp-server asli menganggap itu fatal; versi ini dibuat tidak fatal.
 RUN git clone --depth 1 --branch "$OPENSSH_REF" https://github.com/openssh/openssh-portable /src/openssh \
- && cd /src/openssh && autoreconf -fi \
+ && cd /src/openssh \
+ && grep -q 'platform_disable_tracing(1)' sftp-server.c \
+ && sed -i 's/platform_disable_tracing(1)/platform_disable_tracing(0)/' sftp-server.c \
+ && autoreconf -fi \
  && LDFLAGS=-static ./configure --without-openssl --disable-lastlog --disable-utmp --disable-utmpx \
         --disable-wtmp --disable-wtmpx --without-pam \
  && make -j"$(nproc)" sftp-server \
