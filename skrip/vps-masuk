@@ -7,7 +7,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 if [ "${1:-}" = "-c" ]; then
   cmd="${2:-}"
   case "$cmd" in
-    *sftp-server*|internal-sftp*)
+    # Hanya perintah sftp-server itu sendiri (subsystem sftp), bukan perintah lain yang memuat kata itu.
+    sftp-server|sftp-server\ *|*/sftp-server|*/sftp-server\ *|internal-sftp|internal-sftp\ *)
       if s=$(cari_sftp); then jalan_proot "$s"; fi
       pilih "sftp-server belum terpasang di VPS. Pasang dulu, mis.: apt install openssh-sftp-server" \
             "sftp-server is not installed in the VPS. Install it first, e.g.: apt install openssh-sftp-server" >&2
