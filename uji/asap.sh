@@ -158,7 +158,8 @@ docker exec "$NAMA" tmux -S /tmp/vpslite/tmux.sock has-session -t vps || gagal "
 langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"
 printf 'put %s /root/sftp.txt\nls /root\n' "$KERJA/kirim.txt" > "$KERJA/sftp.batch"
-sshpass -p "$PW" sftp "${SSHO[@]}" -P "$PORT" -b "$KERJA/sftp.batch" root@127.0.0.1 >/dev/null || gagal "sftp gagal"
+# sftp -b memaksa BatchMode=yes (tanpa sandi); sshpass butuh BatchMode=no.
+sshpass -p "$PW" sftp "${SSHO[@]}" -o BatchMode=no -P "$PORT" -b "$KERJA/sftp.batch" root@127.0.0.1 >/dev/null || gagal "sftp gagal"
 [ "$(s 'cat /root/sftp.txt')" = halo-sftp ] || gagal "berkas sftp tidak sampai"
 
 langkah "8. tunnel SSH mati secara bawaan"
