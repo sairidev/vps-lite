@@ -20,7 +20,10 @@ type Tmux struct {
 
 func (t Tmux) jalan(args ...string) (string, error) {
 	semua := append([]string{"-S", t.socket, "-f", t.conf}, args...)
-	b, err := exec.Command("tmux", semua...).CombinedOutput()
+	c := exec.Command("tmux", semua...)
+	// Shell login uid server = vps-masuk; tmux butuh shell biasa untuk "-c PERINTAH".
+	c.Env = append(os.Environ(), "SHELL=/bin/sh")
+	b, err := c.CombinedOutput()
 	return string(b), err
 }
 

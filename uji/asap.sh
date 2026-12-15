@@ -22,6 +22,12 @@ akhir() {
     echo "--- pengelola layanan ---"; sudo tail -n 40 "$DIR/.vpslite/log/layanan.log" 2>/dev/null || true
     echo "--- ssh ---"; sudo tail -n 20 "$DIR/.vpslite/log/ssh.log" 2>/dev/null || true
     for f in "$DIR"/rootfs/var/log/vpslite/*.log; do [ -f "$f" ] && { echo "--- $f ---"; sudo tail -n 20 "$f"; }; done 2>/dev/null || true
+    echo "--- diagnosa tmux (sleep) ---"
+    docker exec "$NAMA" sh -c 'cd /tmp && rm -f tmux-*.log; tmux -vv -S /tmp/d1.sock -f /opt/vpslite/tmux.conf new-session -d -s d -x 80 -y 24 -- sleep 20; echo rc=$?; tmux -S /tmp/d1.sock has-session -t d; echo ada=$?; for f in tmux-*.log; do echo "## $f"; tail -n 25 "$f"; done' 2>&1 || true
+    echo "--- diagnosa tmux (vps-masuk) ---"
+    docker exec "$NAMA" sh -c 'cd /tmp && TERM=xterm-256color tmux -S /tmp/d2.sock -f /opt/vpslite/tmux.conf new-session -d -s d -x 100 -y 30 "/usr/local/bin/vps-masuk; echo KELUAR=\$?; sleep 30"; echo rc=$?; sleep 3; tmux -S /tmp/d2.sock capture-pane -p -t d | grep -v "^$" | tail -n 20' 2>&1 || true
+    echo "--- diagnosa vps-masuk tanpa tmux ---"
+    docker exec "$NAMA" sh -c 'echo "echo DALAM=\$(id -u)" | timeout 20 /usr/local/bin/vps-masuk; echo rc=$?' 2>&1 | tail -n 10 || true
   fi
   docker rm -f "$NAMA" >/dev/null 2>&1 || true
   sudo rm -rf "$KERJA" || true

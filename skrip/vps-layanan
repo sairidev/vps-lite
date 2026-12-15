@@ -153,7 +153,8 @@ detik() {
   esac
 }
 
-# Satu baris Exec* -> perintah shell (awalan -@:+! dibuang). ABAIKAN=1 bila awalan '-'.
+# Satu baris Exec* -> perintah shell di BX (awalan -@:+! dibuang). ABAIKAN=1 bila awalan '-'.
+# Jangan dipanggil lewat $(...): hasilnya lewat variabel global.
 baris_exec() {
   local s=$1
   ABAIKAN=0
@@ -164,7 +165,7 @@ baris_exec() {
       *) break ;;
     esac
   done
-  printf '%s' "$s"
+  BX=$s
 }
 
 # Tulis skrip peluncur layanan ke $LD/NAMA.jalan (jalan di dalam VPS).
@@ -209,25 +210,25 @@ EOF
     echo "export INVOCATION_ID=vpslite MAINPID= RUNTIME_DIRECTORY=$(q "/run/${U_RuntimeDirectory%% *}")"
     echo "echo \$\$ > $(q "$dalam.pid")"
     for e in "${U_ExecStartPre[@]}"; do
-      c=$(baris_exec "$(spes "$e" "$n" "$inst")")
+      baris_exec "$(spes "$e" "$n" "$inst")"; c=$BX
       if [ "$ABAIKAN" = 1 ]; then echo "( $c ) || true"; else echo "( $c ) || { echo \$? > $(q "$dalam.rc"); exit 202; }"; fi
     done
     case "$U_Type" in
       forking|oneshot)
         for e in "${U_ExecStart[@]}"; do
-          c=$(baris_exec "$(spes "$e" "$n" "$inst")")
+          baris_exec "$(spes "$e" "$n" "$inst")"; c=$BX
           if [ "$ABAIKAN" = 1 ]; then echo "( $c ) || true"; else echo "( $c ) || { echo \$? > $(q "$dalam.rc"); exit 203; }"; fi
         done
-        for e in "${U_ExecStartPost[@]}"; do echo "( $(baris_exec "$(spes "$e" "$n" "$inst")") ) || true"; done
+        for e in "${U_ExecStartPost[@]}"; do baris_exec "$(spes "$e" "$n" "$inst")"; echo "( $BX ) || true"; done
         echo "echo 0 > $(q "$dalam.rc")"
         if [ "$U_Type" = forking ]; then echo 'exit 0'; else echo 'exit 0'; fi
         ;;
       *)
-        c=$(baris_exec "$(spes "${U_ExecStart[0]}" "$n" "$inst")")
+        baris_exec "$(spes "${U_ExecStart[0]}" "$n" "$inst")"; c=$BX
         if [ "${#U_ExecStartPost[@]}" -gt 0 ]; then
           echo "$c &"
           echo "echo \$! > $(q "$dalam.pid")"
-          for e in "${U_ExecStartPost[@]}"; do echo "( $(baris_exec "$(spes "$e" "$n" "$inst")") ) || true"; done
+          for e in "${U_ExecStartPost[@]}"; do baris_exec "$(spes "$e" "$n" "$inst")"; echo "( $BX ) || true"; done
           echo 'wait $!'
         else
           echo "exec $c"
@@ -246,7 +247,7 @@ tulis_skrip_perintah() {
     echo '#!/bin/sh'
     echo "export MAINPID=$(q "$mainpid")"
     for e in "${U_Environment[@]}"; do echo "export $(spes "$e" "$n" "$inst")"; done
-    for e in "$@"; do echo "( $(baris_exec "$(spes "$e" "$n" "$inst")") ) || true"; done
+    for e in "$@"; do baris_exec "$(spes "$e" "$n" "$inst")"; echo "( $BX ) || true"; done
   } > "$f"
   chmod 755 "$f"
 }
@@ -255,7 +256,23 @@ tulis_skrip_perintah() {
 perintah_proot() {
   mkdir -p "$TMPV/proot"
   proot_args; proot_env
-  CMD=(env -i "${EV[@]}" proot -v -1 "${PA[@]}" "$@")
+  CMD=(env -i "${EV[@]}" VPSLITE_LAYANAN=1 proot -v -1 "${PA[@]}" "$@")
+}
+
+# Sisa layanan dari pengelola sebelumnya (mis. pengelola crash): matikan dulu supaya tidak dobel.
+bersihkan_yatim() {
+  local f p sisa=()
+  for f in /proc/[0-9]*/environ; do
+    p=${f#/proc/}; p=${p%/environ}
+    [ "$p" = "$$" ] && continue
+    [ "$(cat "/proc/$p/comm" 2>/dev/null)" = proot ] || continue
+    tr '\0' '\n' 2>/dev/null < "$f" | grep -qx 'VPSLITE_LAYANAN=1' && sisa+=("$p")
+  done
+  [ "${#sisa[@]}" = 0 ] && return 0
+  for p in "${sisa[@]}"; do kill -TERM $(anak "$p") 2>/dev/null; done
+  sleep 2
+  for p in "${sisa[@]}"; do kill -KILL $(anak "$p") "$p" 2>/dev/null; done
+  sleep 0.5
 }
 
 # Proses milik PRoot layanan (yang di-trace olehnya).
@@ -268,7 +285,7 @@ anak() {
 hidup() {
   local s
   [ -n "${1:-}" ] || return 1
-  read -r s < "/proc/$1/stat" 2>/dev/null || return 1
+  read -r s 2>/dev/null < "/proc/$1/stat" || return 1
   s=${s##*) }
   [ "${s%% *}" != Z ]
 }
@@ -276,7 +293,7 @@ hidup() {
 pid_utama() {
   local n=$1 p=""
   if [ "${JENIS[$n]:-}" = forking ] && [ -n "${PIDF[$n]:-}" ]; then p=$(head -c 32 "$ROOTFS${PIDF[$n]}" 2>/dev/null | tr -dc 0-9); fi
-  [ -n "$p" ] || p=$(tr -dc 0-9 < "$LD/$n.pid" 2>/dev/null)
+  [ -n "$p" ] || p=$(tr -dc 0-9 2>/dev/null < "$LD/$n.pid")
   printf '%s' "$p"
 }
 
@@ -555,6 +572,7 @@ daftar_enable() {
 }
 
 # --- mulai ---
+bersihkan_yatim
 while IFS= read -r n; do
   [ -n "$n" ] && mulai "$n" >/dev/null
 done < <(daftar_enable)
