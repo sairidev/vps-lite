@@ -1,11 +1,29 @@
 # Fungsi bersama perintah di dalam VPS (systemctl, service, journalctl, vps). POSIX sh.
-VR=/run/vpslite
+# VPSLITE_RUN: vps-mulai memakai berkas ini dari luar PRoot (folder run asli).
+VR=${VPSLITE_RUN:-/run/vpslite}
 LOGV=/var/log/vpslite
 DIR_UNIT="/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /lib/systemd/system /usr/lib/systemd/system"
 case "${VPSLITE_BAHASA:-id}" in en) BAHASA=en ;; *) BAHASA=id ;; esac
 
 pilih() { if [ "$BAHASA" = en ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 galat() { pilih "$1" "$2" >&2; }
+
+# Warna: mati bila NO_COLOR, atau keluaran bukan terminal (kecuali VPSLITE_WARNA=1).
+if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ "${VPSLITE_WARNA:-}" = 1 ]; }; then
+  W_C=$(printf '\033[36m'); W_Y=$(printf '\033[1;33m'); W_G=$(printf '\033[32m'); W_D=$(printf '\033[2;37m')
+  W_R=$(printf '\033[1;31m'); W_B=$(printf '\033[1;37m'); W_N=$(printf '\033[0m')
+else
+  W_C=""; W_Y=""; W_G=""; W_D=""; W_R=""; W_B=""; W_N=""
+fi
+
+# Kotak bergaya banner, lebar 50 kolom. Judul ASCII saja (dash menghitung panjang per byte).
+garis() { _g=""; _i=0; while [ "$_i" -lt "$1" ]; do _g="$_g─"; _i=$((_i + 1)); done; printf '%s' "$_g"; }
+kotak_atas() { printf '%s╭─ %s %s╮%s\n' "$W_C" "$1" "$(garis $((45 - ${#1})))" "$W_N"; }
+kotak_baris() { printf '%s│%s %s\n' "$W_C" "$W_N" "$1"; }
+kotak_bawah() { printf '%s╰%s╯%s\n' "$W_C" "$(garis 48)" "$W_N"; }
+kelompok() { printf '%s%s%s\n' "$W_Y" "$1" "$W_N"; }
+baris_cmd() { printf '  %-22s %s%s%s\n' "$1" "$W_D" "$2" "$W_N"; }
+abu() { printf '%s%s%s\n' "$W_D" "$1" "$W_N"; }
 
 normal() {
   case "$1" in

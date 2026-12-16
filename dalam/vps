@@ -1,40 +1,75 @@
 #!/bin/sh
 # Perintah bantuan VPS Lite di dalam VPS.
-. /usr/local/lib/vpslite/umum.sh
+. "${VPSLITE_LIB:-/usr/local/lib/vpslite}/umum.sh"
+
+APLIKASI_ADA="nodejs python php nginx mariadb redis"
+
+# k ID EN -> teks sesuai bahasa (satu baris, tanpa baris baru)
+k() { if [ "$BAHASA" = en ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 
 bantuan() {
-  pilih "Perintah VPS Lite:
-  vps info                      alamat SSH dan cara masuk
-  vps status                    sistem, RAM, CPU, disk, layanan
-  vps sandi                     buat sandi root baru (acak)
-  vps distro                    daftar distro yang tersedia
-  vps pasang-ulang [distro]     pasang ulang sistem (sistem lama dicadangkan)
-  vps cadangan                  daftar cadangan sistem lama
-  vps cadangan hapus NAMA       hapus satu cadangan
-  vps cadangan pulihkan NAMA    kembalikan sistem dari cadangan
-  vps pasang APLIKASI...        nodejs python php nginx mariadb redis
-  vps layanan tambah NAMA [--dir FOLDER] -- PERINTAH
-                                program jalan terus & nyala lagi saat restart
-  vps layanan hapus NAMA        hentikan dan hapus layanan buatan sendiri
-  vps layanan daftar            semua layanan
-  vps layanan log NAMA [-f]     log layanan
-Layanan juga bisa diatur dengan systemctl (start, stop, enable, status) dan journalctl -u NAMA." \
-"VPS Lite commands:
-  vps info                      SSH address and how to log in
-  vps status                    system, RAM, CPU, disk, services
-  vps password                  make a new random root password
-  vps distro                    list available distros
-  vps reinstall [distro]        reinstall the system (old system is backed up)
-  vps backup                    list backups of old systems
-  vps backup delete NAME        delete one backup
-  vps backup restore NAME       restore the system from a backup
-  vps install APP...            nodejs python php nginx mariadb redis
-  vps service add NAME [--dir FOLDER] -- COMMAND
-                                program that keeps running & starts again on restart
-  vps service remove NAME       stop and remove your own service
-  vps service list              all services
-  vps service log NAME [-f]     service log
-Services can also be managed with systemctl (start, stop, enable, status) and journalctl -u NAME."
+  kotak_atas "VPS Lite"
+  kotak_baris "$(k "Perintah di dalam VPS" "Commands inside the VPS")"
+  kotak_bawah
+  kelompok "$(k "Masuk" "Login")"
+  baris_cmd "vps info" "$(k "alamat SSH/SFTP dan cara masuk" "SSH/SFTP address and how to log in")"
+  baris_cmd "vps sandi" "$(k "buat sandi root baru" "make a new root password")"
+  kelompok "$(k "Sistem" "System")"
+  baris_cmd "vps status" "$(k "RAM, CPU, disk, layanan" "RAM, CPU, disk, services")"
+  baris_cmd "vps distro" "$(k "daftar distro" "list distros")"
+  baris_cmd "vps pasang-ulang DISTRO" "$(k "pasang ulang sistem" "reinstall the system")"
+  baris_cmd "vps cadangan" "$(k "daftar / pulihkan / hapus" "list / restore / delete")"
+  kelompok "$(k "Aplikasi & layanan" "Apps & services")"
+  baris_cmd "vps aplikasi" "$(k "aplikasi terpasang dan tersedia" "installed and available apps")"
+  baris_cmd "vps pasang APLIKASI" "$(k "pasang aplikasi" "install an app")"
+  baris_cmd "vps layanan" "$(k "program yang jalan terus" "programs that keep running")"
+  abu "$(k "Rincian satu perintah: vps bantuan PERINTAH" "Details for one command: vps help COMMAND")"
+}
+
+# bantuan_perintah NAMA: bantuan satu perintah. Tidak pernah menjalankan aksi.
+bantuan_perintah() {
+  case "${1:-}" in
+    info)
+      kelompok "vps info [--lengkap]"
+      abu "  $(k "Alamat SSH/SFTP, cara masuk, port, dan paket VPS." "SSH/SFTP address, login methods, ports and the VPS plan.")"
+      abu "  $(k "--lengkap juga menampilkan sidik jari kunci server." "--full also shows the server key fingerprints.")" ;;
+    sandi|password|passwd)
+      kelompok "vps sandi"
+      abu "  $(k "Membuat sandi root acak yang baru dan menampilkannya sekali." "Makes a new random root password and shows it once.")"
+      abu "  $(k "Sandi sendiri: jalankan passwd lewat SSH." "Your own password: run passwd over SSH.")" ;;
+    status)
+      kelompok "vps status"
+      abu "  $(k "Sistem, lama menyala, RAM, CPU, disk, dan layanan." "System, uptime, RAM, CPU, disk and services.")" ;;
+    distro|distros)
+      kelompok "vps distro"
+      abu "  $(k "Daftar distro yang bisa dipasang." "List of distros that can be installed.")" ;;
+    pasang-ulang|reinstall)
+      kelompok "vps pasang-ulang [DISTRO]"
+      abu "  $(k "Pasang ulang sistem. Sistem lama dipindah ke cadangan dulu." "Reinstalls the system. The old system is moved to a backup first.")"
+      abu "  $(k "Contoh: vps pasang-ulang ubuntu-24.04" "Example: vps reinstall ubuntu-24.04")" ;;
+    cadangan|backup|backups)
+      kelompok "vps cadangan"
+      baris_cmd "vps cadangan" "$(k "daftar cadangan sistem lama" "list backups of old systems")"
+      baris_cmd "vps cadangan pulihkan NAMA" ""
+      abu "  $(k "                         kembalikan sistem dari cadangan" "                         restore the system from a backup")"
+      baris_cmd "vps cadangan hapus NAMA" "$(k "hapus satu cadangan" "delete one backup")" ;;
+    pasang|install)
+      kelompok "vps pasang APLIKASI..."
+      abu "  $(k "Aplikasi: $APLIKASI_ADA" "Apps: $APLIKASI_ADA")"
+      abu "  $(k "Layanannya langsung nyala dan ikut nyala saat restart." "Their services start now and on every restart.")" ;;
+    aplikasi|apps|app)
+      kelompok "vps aplikasi"
+      abu "  $(k "Aplikasi yang terpasang dan yang bisa dipasang." "Installed apps and apps that can be installed.")" ;;
+    layanan|service|services)
+      kelompok "vps layanan"
+      baris_cmd "vps layanan" "$(k "daftar layanan" "list services")"
+      baris_cmd "vps layanan tambah NAMA [--dir FOLDER] -- PERINTAH" ""
+      abu "  $(k "                         program jalan terus, nyala lagi saat restart" "                         program that keeps running and starts on restart")"
+      baris_cmd "vps layanan hapus NAMA" "$(k "hentikan dan hapus layanan" "stop and remove a service")"
+      baris_cmd "vps layanan log NAMA [-f]" "$(k "log layanan" "service log")"
+      abu "  $(k "systemctl dan journalctl juga bisa dipakai." "systemctl and journalctl work too.")" ;;
+    *) bantuan ;;
+  esac
 }
 
 perlu_pengelola() {
@@ -119,7 +154,7 @@ cmd_cadangan() {
       pilih "Sistem sekarang dicadangkan, lalu diganti dengan $2." "The current system is backed up, then replaced with $2."
       konfirmasi || exit 1
       minta pulihkan "$2" ;;
-    *) bantuan; exit 1 ;;
+    *) bantuan_perintah cadangan; exit 1 ;;
   esac
 }
 
@@ -283,11 +318,15 @@ EOF
     log|logs)
       _n=${1:-}; [ -n "$_n" ] || { galat "Nama layanan belum diisi." "Service name missing."; exit 1; }
       shift; exec /usr/local/bin/journalctl -u "$_n" -n 50 "$@" ;;
-    *) bantuan; exit 1 ;;
+    *) bantuan_perintah layanan; exit 1 ;;
   esac
 }
 
+# --help / -h / bantuan sesudah nama perintah: bantuan saja, tanpa aksi.
+case "${2:-}" in -h|--help|bantuan|help) bantuan_perintah "$1"; exit 0 ;; esac
+
 case "${1:-bantuan}" in
+  -h|--help|bantuan|help) bantuan_perintah "${2:-}" ;;
   info) cmd_info ;;
   status) cmd_status ;;
   sandi|password|passwd) cmd_sandi ;;
