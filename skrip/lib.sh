@@ -64,6 +64,8 @@ proot_args() {
   for f in meminfo stat cpuinfo; do
     [ -s "$DATA/proc/$f" ] && PA+=(-b "$DATA/proc/$f:/proc/$f")
   done
+  [ -s "$DATA/proc/cpu-online" ] && [ -e /sys/devices/system/cpu/online ] &&
+    PA+=(-b "$DATA/proc/cpu-online:/sys/devices/system/cpu/online")
   if [ -n "${PROOT_EXTRA+x}" ]; then PA+=("${PROOT_EXTRA[@]}"); fi
 }
 
@@ -72,7 +74,11 @@ proot_env() {
   EV=(HOME=/root USER=root LOGNAME=root LANG="${LANG:-C.UTF-8}" TERM="${TERM:-xterm-256color}"
       PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       TZ="${TZ:-UTC}" PROOT_TMP_DIR="$TMPV/proot" VPSLITE=1 VPSLITE_BAHASA="$BAHASA")
-  local v
+  # nproc (coreutils) dan program OpenMP membaca OMP_NUM_THREADS. Tanpa ini nproc memakai
+  # afinitas CPU host (semua inti node), bukan jumlah CPU paket.
+  local v n
+  n=$(grep -c '^processor' "$DATA/proc/cpuinfo" 2>/dev/null) || n=0
+  [ "$n" -gt 0 ] && EV+=(OMP_NUM_THREADS="$n")
   for v in SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_ORIGINAL_COMMAND LC_ALL COLORTERM DEBIAN_FRONTEND; do
     [ -n "${!v:-}" ] && EV+=("$v=${!v}")
   done

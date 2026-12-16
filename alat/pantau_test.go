@@ -42,6 +42,33 @@ func TestMeminfoTidakNegatif(t *testing.T) {
 	}
 }
 
+func TestBatasTampilPakaiPaket(t *testing.T) {
+	const mb = 1 << 20
+	cases := []struct {
+		batas        int64
+		ok           bool
+		paket, pakai int64
+		mau          int64
+	}{
+		{1178 * mb, true, 1024 * mb, 0, 1024 * mb}, // overhead Wings: tampil angka paket
+		{512 * mb, true, 1024 * mb, 0, 512 * mb},   // cgroup lebih ketat: ikut cgroup
+		{0, false, 1024 * mb, 0, 1024 * mb},        // tanpa batas cgroup
+		{1178 * mb, true, 0, 0, 1178 * mb},         // tanpa SERVER_MEMORY
+		{0, false, 0, 100 * mb, 200 * mb},
+	}
+	for _, c := range cases {
+		if d := batasTampil(c.batas, c.ok, c.paket, c.pakai); d != c.mau {
+			t.Errorf("%+v: dapat %d", c, d/mb)
+		}
+	}
+}
+
+func TestBuatOnline(t *testing.T) {
+	if buatOnline(1) != "0\n" || buatOnline(4) != "0-3\n" || buatOnline(0) != "0\n" {
+		t.Fatal(buatOnline(1), buatOnline(4))
+	}
+}
+
 func TestStatHanyaNCPU(t *testing.T) {
 	host := "cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\ncpu1 1 1 1 1 1 1 1 1 0 0\ncpu2 1 1 1 1 1 1 1 1 0 0\nintr 5\nbtime 1700000000\nprocesses 9\n"
 	s := buatStat(host, 2, StatCPU{UserJ: 100, SistemJ: 50, IdleJ: 1000})

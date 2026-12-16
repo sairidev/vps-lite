@@ -56,7 +56,7 @@ instal() {
 jalan() {
   docker rm -f "$NAMA" >/dev/null 2>&1 || true
   docker run -d -i -t --name "$NAMA" --user "$UIDW:$UIDW" --read-only --tmpfs /tmp:rw,exec,nosuid,size=100M \
-    "${CAP_JALAN[@]}" --security-opt no-new-privileges --pids-limit 512 --memory 1g --cpus 1 --hostname uji-vps \
+    "${CAP_JALAN[@]}" --security-opt no-new-privileges --pids-limit 512 --memory 1178m --cpus 1 --hostname uji-vps \
     -v "$DIR":/home/container -p "$PORT:2222" \
     -e STARTUP=vps-mulai -e SERVER_PORT=2222 -e SERVER_MEMORY=1024 -e SERVER_IP=0.0.0.0 -e P_SERVER_LOCATION=uji \
     -e ALAMAT_SSH="uji=vps.contoh.test,lain=x.test" -e BAHASA=id -e SANDI_SSH=1 -e IZIN_TEROWONGAN=0 -e UKURAN_KONSOL=100x30 \
@@ -105,11 +105,16 @@ echo "$out"
 docker logs "$NAMA" 2>&1 | polos | grep -q 'ssh root@vps.contoh.test -p 2222' || gagal "alamat SSH dari peta lokasi tidak tampil"
 
 langkah "2. RAM dan CPU sesuai paket"
+# Container diberi 1178 MB seperti Wings (paket 1024 MB + overhead 15%): yang tampil harus angka paket.
 mem=$(s "awk '/^MemTotal:/{print \$2}' /proc/meminfo")
 cpu=$(s "grep -c '^processor' /proc/cpuinfo")
-echo "MemTotal=$mem kB, CPU=$cpu"
-[ "$mem" -ge 1000000 ] && [ "$mem" -le 1100000 ] || gagal "MemTotal bukan ~1 GB"
+np=$(s "nproc 2>/dev/null || echo -")
+onl=$(s "cat /sys/devices/system/cpu/online 2>/dev/null || echo -")
+echo "MemTotal=$mem kB, CPU=$cpu, nproc=$np, online=$onl"
+[ "$mem" = 1048576 ] || gagal "MemTotal bukan 1024 MB (angka paket)"
 [ "$cpu" = 1 ] || gagal "jumlah CPU bukan 1"
+[ "$onl" = 0 ] || gagal "/sys/devices/system/cpu/online bukan 0"
+case "$ID" in alpine) ;; *) [ "$np" = 1 ] || gagal "nproc bukan 1" ;; esac
 
 langkah "3. pasang paket"
 s "( $PKG ) > /root/paket.log 2>&1 && nano --version | head -n 1" || { s 'tail -n 30 /root/paket.log' || true; gagal "pasang paket gagal"; }

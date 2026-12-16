@@ -129,6 +129,7 @@ H=${HOST:-$(pilih "<alamat-server>" "<server-address>")}
 RAM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' "$DATA/proc/meminfo" 2>/dev/null)
 CPU_N=$(grep -c '^processor' "$DATA/proc/cpuinfo" 2>/dev/null)
 masuk=$(pilih "sandi root" "root password")
+[ -s "$ROOTFS/root/.ssh/authorized_keys" ] && masuk=$(pilih "sandi root atau kunci SSH" "root password or SSH key")
 nyala "${SANDI_SSH:-1}" || masuk=$(pilih "kunci SSH saja" "SSH key only")
 {
   pilih "VPS Lite · $NAMA_DISTRO" "VPS Lite · $NAMA_DISTRO"

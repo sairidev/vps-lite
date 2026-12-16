@@ -73,15 +73,34 @@ func (c cgroup) memori() Memori {
 		st = nilaiKunci(filepath.Join(d, "memory.stat"))
 		m.AnonKB, m.FileKB, m.ShmemKB = st["total_rss"]/1024, st["total_cache"]/1024, st["total_shmem"]/1024
 	}
-	if !ok {
-		batas = c.cadangan
+	m.TotalKB = batasTampil(batas, ok, c.cadangan, pakai) / 1024
+	m.PakaiKB = pakai / 1024
+	if m.PakaiKB > m.TotalKB {
+		m.PakaiKB = m.TotalKB
+	}
+	return m
+}
+
+// batasTampil memilih RAM yang ditampilkan (byte). RAM paket (SERVER_MEMORY) menang bila
+// cgroup lebih longgar: Wings memberi batas cgroup sedikit di atas paket (overhead), dan
+// pelanggan harus melihat angka paketnya, bukan angka itu.
+func batasTampil(batas int64, ok bool, paket, pakai int64) int64 {
+	if paket > 0 && (!ok || batas > paket) {
+		batas = paket
 	}
 	if batas <= 0 {
 		batas = pakai * 2
 	}
-	m.TotalKB = batas / 1024
-	m.PakaiKB = pakai / 1024
-	return m
+	return batas
+}
+
+// buatOnline mengisi /sys/devices/system/cpu/online palsu: dibaca glibc (sysconf
+// _SC_NPROCESSORS_ONLN, dipakai Python os.cpu_count, make, dsb).
+func buatOnline(n int) string {
+	if n <= 1 {
+		return "0\n"
+	}
+	return fmt.Sprintf("0-%d\n", n-1)
 }
 
 // cpu mengembalikan jumlah CPU paket dan waktu pakai (mikrodetik) user/sistem.
@@ -193,6 +212,7 @@ func jalankanPantau(args []string) int {
 		if !cpuinfoDitulis {
 			if h := bacaTeks("/proc/cpuinfo"); h != "" {
 				tulisAtomik(filepath.Join(*keluar, "cpuinfo"), buatCpuinfo(h, n), 0o644)
+				tulisAtomik(filepath.Join(*keluar, "cpu-online"), buatOnline(n), 0o644)
 				cpuinfoDitulis = true
 			}
 		}
