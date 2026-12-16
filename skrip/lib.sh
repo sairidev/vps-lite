@@ -60,6 +60,8 @@ proot_args() {
   ikat_ganti systemctl
   ikat_ganti service
   ikat_ganti journalctl
+  # nproc busybox mengabaikan OMP_NUM_THREADS; nproc coreutils tidak perlu diganti.
+  case "$(readlink "$ROOTFS/usr/bin/nproc" 2>/dev/null)" in *busybox*) ikat_ganti nproc ;; esac
   local f
   for f in meminfo stat cpuinfo; do
     [ -s "$DATA/proc/$f" ] && PA+=(-b "$DATA/proc/$f:/proc/$f")

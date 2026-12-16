@@ -74,10 +74,10 @@ COPY LICENSE NOTICE /opt/vpslite/
 RUN set -e; \
     sed -i 's/\r$//' /opt/vpslite/*.sh /opt/vpslite/tmux.conf /opt/vpslite/dalam/umum.sh \
         /opt/vpslite/dalam/systemctl /opt/vpslite/dalam/service /opt/vpslite/dalam/journalctl /opt/vpslite/dalam/vps \
-        /usr/local/bin/vps-* /entrypoint.sh; \
+        /opt/vpslite/dalam/nproc /usr/local/bin/vps-* /entrypoint.sh; \
     chmod 755 /usr/local/bin/vps-* /usr/local/bin/vpslite /usr/local/bin/proot /entrypoint.sh \
         /opt/vpslite/dalam/systemctl /opt/vpslite/dalam/service /opt/vpslite/dalam/journalctl /opt/vpslite/dalam/vps \
-        /opt/vpslite/dalam/sftp-server; \
+        /opt/vpslite/dalam/nproc /opt/vpslite/dalam/sftp-server; \
     chmod 644 /opt/vpslite/*.sh /opt/vpslite/dalam/umum.sh; \
     echo /usr/local/bin/vps-masuk >> /etc/shells; \
     mkdir -p /home/container; \

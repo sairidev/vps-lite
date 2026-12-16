@@ -23,12 +23,12 @@ jobs:
         run: |
           set -e
           for f in skrip/vps-mulai skrip/vps-pasang skrip/vps-masuk skrip/vps-layanan skrip/lib.sh skrip/distro.sh skrip/entrypoint.sh uji/asap.sh; do bash -n "$f"; done
-          for f in dalam/umum.sh dalam/systemctl dalam/service dalam/journalctl dalam/vps; do dash -n "$f"; done
+          for f in dalam/umum.sh dalam/systemctl dalam/service dalam/journalctl dalam/vps dalam/nproc; do dash -n "$f"; done
           jq -e . egg-vps-lite.json >/dev/null
       - name: shellcheck (galat saja)
         run: |
           shellcheck -S error -s bash skrip/vps-mulai skrip/vps-pasang skrip/vps-masuk skrip/vps-layanan skrip/lib.sh skrip/distro.sh uji/asap.sh
-          shellcheck -S error -s sh dalam/umum.sh dalam/systemctl dalam/service dalam/journalctl dalam/vps
+          shellcheck -S error -s sh dalam/umum.sh dalam/systemctl dalam/service dalam/journalctl dalam/vps dalam/nproc
 
   uji:
     name: ${{ matrix.distro }}
