@@ -10,7 +10,7 @@ set -u
 
 RUN="$DATA/run"; LD="$RUN/layanan"; MINTA="$RUN/minta"; LOGD="$ROOTFS/var/log/vpslite"
 mkdir -p "$LD" "$MINTA" "$LOGD"
-rm -f "$LD"/* "$MINTA"/* 2>/dev/null
+rm -f "$LD"/* "$MINTA"/* "$RUN/aplikasi.kunci" 2>/dev/null
 echo $$ > "$RUN/layanan.pid"
 
 declare -A PP=() KEADAAN=() HASIL=() SEJAK=() JENIS=() ULANG=() JEDA=() HENTI=() RIWAYAT=() JADWAL=() SISA=() PIDF=() BATAS=() SINYAL=() MODE=() DESK=()
@@ -512,6 +512,37 @@ minta_mulai_ulang() {
   [ -n "$p" ] && kill -USR1 "$p" 2>/dev/null
 }
 
+APLIKASI_KATALOG=" nodejs python php nginx mariadb redis "
+KUNCI_APL="$RUN/aplikasi.kunci"
+
+# aplikasi_latar aplikasi-pasang|aplikasi-hapus ID ARG -> 0 dimulai di latar, 1 tidak valid, 2 sibuk.
+# vps pasang/hapus-aplikasi jalan di PRoot sebagai anak proses supaya pengelola tetap melayani
+# systemctl yang dipanggilnya. Satu pekerjaan sekaligus (kunci).
+aplikasi_latar() {
+  local aksi=$1 a=$2 x=${3:-} args
+  [[ "$APLIKASI_KATALOG" == *" $a "* ]] || return 1
+  if [ "$aksi" = aplikasi-pasang ]; then
+    args=(pasang --panel "$a")
+    if [ -n "$x" ]; then
+      [[ "$x" =~ ^[0-9]{1,5}$ ]] && [ "$x" -ge 1 ] && [ "$x" -le 65535 ] || return 1
+      args+=(--port "$x")
+    fi
+  else
+    args=(hapus-aplikasi "$a"); [ "$x" = data ] && args+=(data)
+  fi
+  [ -e "$KUNCI_APL" ] && return 2
+  printf '%s %s\n' "$aksi" "$a" > "$KUNCI_APL"
+  (
+    trap - TERM INT
+    PROOT_EXTRA=()
+    { printf '[%(%Y-%m-%d %H:%M:%S)T] %s %s\n' -1 "$aksi" "$a"
+      proot_sekali /usr/local/bin/vps "${args[@]}"
+      printf '[%(%Y-%m-%d %H:%M:%S)T] selesai, kode %s\n' -1 "$?"; } >> "$DATA/log/aplikasi-$a.log" 2>&1 < /dev/null
+    rm -f "$KUNCI_APL"
+  ) &
+  return 0
+}
+
 # Satu permintaan dari dalam VPS. Jawaban: baris 1 = kode, sisanya pesan.
 layani() {
   local f=$1 id aksi n rc=0 out="" kata
@@ -552,6 +583,21 @@ layani() {
         rm -rf "${DATA:?}/cadangan/$n" "$DATA/cadangan/$n.distro"
         out=$(pilih "Cadangan $n dihapus." "Backup $n deleted.")
       else rc=1; out=$(pilih "Cadangan '$n' tidak ada." "Backup '$n' does not exist."); fi ;;
+    sandi-hash)
+      # Hash crypt() dari panel; sandi polos tidak pernah lewat sini.
+      local re1='^\$(6|5)\$[./A-Za-z0-9$=]{8,200}$' re2='^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$'
+      if [[ "$n" =~ $re1 || "$n" =~ $re2 ]]; then
+        printf '%s' "$n" | sha256sum | cut -d' ' -f1 > "$RUN/sandi-dari-panel"
+        if atur_hash_root "$n"; then out=$(pilih "Sandi root dari panel dipasang." "Root password from the panel was set.")
+        else rm -f "$RUN/sandi-dari-panel"; rc=1; out=$(pilih "Gagal menulis /etc/shadow." "Could not write /etc/shadow."); fi
+      else rc=1; out=$(pilih "Hash tidak valid." "Invalid hash."); fi ;;
+    aplikasi-pasang|aplikasi-hapus)
+      aplikasi_latar "$aksi" "$n" "$kata"; rc=$?
+      case $rc in
+        0) out=$(pilih "Dimulai. Status: /var/lib/vpslite/aplikasi/$n.json" "Started. Status: /var/lib/vpslite/aplikasi/$n.json") ;;
+        2) out=$(pilih "Sedang memasang atau menghapus aplikasi lain." "Another app is being installed or removed.") ;;
+        *) out=$(pilih "Aplikasi atau port tidak valid." "Invalid app or port.") ;;
+      esac ;;
     *) rc=1; out="?" ;;
   esac
   printf '%s\n%s\n' "$rc" "$out" > "$MINTA/$id.jawab.baru"

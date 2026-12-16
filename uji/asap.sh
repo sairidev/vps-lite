@@ -287,9 +287,10 @@ if [ "$DISTRO" = debian-13 ]; then
   sudo grep -q '"status":"terpasang"' "$J" || { sudo tail -n 30 "$DIR/.vpslite/log/aplikasi-nginx.log" || true; gagal "aplikasi nginx tidak terpasang"; }
   sudo grep -q '"port":"2301"' "$J" || gagal "status aplikasi nginx tanpa port"
   [ "$(sudo stat -c %a "$J")" = 600 ] || gagal "status aplikasi bukan 0600"
-  sudo test -e "$DIR/.vpslite/run/aplikasi.kunci" && gagal "kunci aplikasi tidak dilepas"
+  for _ in $(seq 1 20); do sudo test -e "$DIR/.vpslite/run/aplikasi.kunci" || break; sleep 0.5; done
+  if sudo test -e "$DIR/.vpslite/run/aplikasi.kunci"; then gagal "kunci aplikasi tidak dilepas"; fi
   s 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:2301/' | grep -qx 200 || gagal "nginx tidak di port 2301"
-  s 'NO_COLOR=1 vps aplikasi' | grep -q 'nginx' || gagal "vps aplikasi tidak menampilkan nginx"
+  s 'NO_COLOR=1 vps aplikasi' | grep -q 'Terpasang:.*nginx' || gagal "vps aplikasi tidak menampilkan nginx terpasang"
   minta_panel 'aplikasi-hapus nginx' | head -n 1 | grep -qx 0 || gagal "aplikasi-hapus ditolak"
   for _ in $(seq 1 30); do sudo test -e "$J" || break; sleep 2; done
   sudo test -e "$J" && gagal "status aplikasi tidak dihapus"
