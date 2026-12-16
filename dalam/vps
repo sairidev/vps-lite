@@ -78,12 +78,78 @@ perlu_pengelola() {
   exit 1
 }
 
-cmd_info() {
-  if [ -r "$VR/info.txt" ]; then cat "$VR/info.txt"; else pilih "Info belum siap." "Info is not ready yet."; fi
-}
-
 # gb MB -> "0,6" (id) / "0.6" (en)
 gb() { awk -v m="${1:-0}" -v en="$BAHASA" 'BEGIN { s = sprintf("%.1f", m / 1024); if (en != "en") sub(/\./, ",", s); print s }'; }
+
+# ukuran MB -> "1 GB", "1,5 GB", "512 MB"
+ukuran() {
+  _u=${1:-0}
+  if [ "$_u" -ge 1024 ] 2>/dev/null; then
+    if [ $((_u % 1024)) = 0 ]; then printf '%s GB' $((_u / 1024)); else printf '%s GB' "$(gb "$_u")"; fi
+  else printf '%s MB' "$_u"; fi
+}
+
+spasi() { _sp=""; _i=0; while [ "$_i" -lt "${1:-0}" ]; do _sp="$_sp "; _i=$((_i + 1)); done; printf '%s' "$_sp"; }
+
+# baris_info LABEL NILAI [LABEL2 NILAI2]
+baris_info() {
+  if [ -n "${3:-}" ] && [ -n "${4:-}" ]; then
+    printf ' %s%-11s%s %-24s %s%s%s  %s\n' "$W_D" "$1" "$W_N" "$2" "$W_D" "$3" "$W_N" "$4"
+  else
+    printf ' %s%-11s%s %s\n' "$W_D" "$1" "$W_N" "$2"
+  fi
+}
+
+# vps info [--lengkap]: kartu layanan dari info.env (vps-mulai) + panel.env (panel).
+cmd_info() {
+  _e="$VR/info.env"; _p="$VR/panel.env"
+  if [ ! -r "$_e" ]; then
+    if [ -r "$VR/info.txt" ]; then cat "$VR/info.txt"; else pilih "Info belum siap." "Info is not ready yet."; fi
+    return 0
+  fi
+  _merek=$(baca_env "$_e" MEREK); _merek=${_merek:-VPS Lite}
+  _ram=$(baca_env "$_e" RAM_MB | tr -dc 0-9); _cpu=$(baca_env "$_e" CPU_N | tr -dc 0-9)
+  _host=$(baca_env "$_e" HOST); _ip=$(baca_env "$_e" IP); _port=$(baca_env "$_e" PORT | tr -dc 0-9)
+  _nd=$(baca_env "$_e" NAMA_DISTRO); _kunci=$(baca_env "$_e" JUMLAH_KUNCI | tr -dc 0-9)
+  _paket=$(baca_env "$_p" PAKET); [ -n "$_paket" ] || _paket="VPS Lite $(ukuran "${_ram:-0}")"
+  _dmb=$(baca_env "$_p" DISK_MB | tr -dc 0-9)
+  _lok=$(baca_env "$_p" LOKASI_NAMA); [ -n "$_lok" ] || _lok=$(baca_env "$_e" LOKASI)
+  _pt=$(baca_env "$_p" PORT_TAMBAHAN | tr -cd '0-9,' | sed 's/,,*/,/g; s/^,//; s/,$//; s/,/ · /g')
+  _pd=$(baca_env "$_p" PANDUAN); case "$_pd" in https://?*) ;; *) _pd="" ;; esac
+  _h=${_host:-$(k "<alamat-server>" "<server-address>")}
+
+  _akt=$(k "AKTIF" "ACTIVE")
+  _isi=$((48 - ${#_merek} - ${#_paket} - 3 - ${#_akt})); [ "$_isi" -lt 2 ] && _isi=2
+  printf ' %s%s%s %s│%s %s%s%s%s%s\n' "$W_B" "$_merek" "$W_N" "$W_D" "$W_N" "$_paket" "$(spasi "$_isi")" "$W_G" "$_akt" "$W_N"
+  printf '%s%s%s\n' "$W_D" "$(garis 50)" "$W_N"
+  baris_info "Sistem" "${_nd:-?}" "$(k "Lokasi" "Location")" "$_lok"
+  _spek="${_cpu:-?} vCPU · $(ukuran "${_ram:-0}") RAM"
+  [ -n "$_dmb" ] && _spek="$_spek · $(ukuran "$_dmb") disk"
+  baris_info "$(k "Spesifikasi" "Plan")" "$_spek"
+  if [ -n "$_host" ]; then baris_info "$(k "Alamat" "Address")" "$_host" "IP" "$_ip"
+  else baris_info "$(k "Alamat" "Address")" "$(k "lihat tab Network di panel" "see the Network tab in the panel")"; fi
+
+  printf '\n %s%s%s\n' "$W_Y" "$(k "Akses root" "Root access")" "$W_N"
+  printf ' %sSSH %s  ssh root@%s -p %s\n' "$W_D" "$W_N" "$_h" "${_port:-?}"
+  printf ' %sSFTP%s  %s · port %s · user root\n' "$W_D" "$W_N" "$_h" "${_port:-?}"
+  _jk="${_kunci:-0} $(k "kunci terdaftar" "key(s) saved")"
+  if [ "$(baca_env "$_e" SANDI_SSH)" = 0 ]; then _m=$(k "Masuk dengan kunci SSH saja ($_jk)" "Log in with an SSH key only ($_jk)")
+  elif [ "${_kunci:-0}" -gt 0 ]; then _m=$(k "Masuk dengan sandi root atau kunci SSH ($_jk)" "Log in with the root password or an SSH key ($_jk)")
+  else _m=$(k "Masuk dengan sandi root (sandi baru: vps sandi)" "Log in with the root password (new password: vps password)"); fi
+  printf ' %s\n' "$_m"
+  [ -n "$_pt" ] && printf '\n %s%s%s  %s\n' "$W_Y" "$(k "Port aplikasi" "App ports")" "$W_N" "$_pt"
+
+  if [ "${1:-}" = --lengkap ] || [ "${1:-}" = --full ]; then
+    printf '\n %s%s%s\n' "$W_Y" "$(k "Sidik jari server" "Server fingerprints")" "$W_N"
+    _s=$(baca_env "$_e" SIDIK_ED25519); [ -n "$_s" ] && printf ' %sED25519%s %s\n' "$W_D" "$W_N" "$_s"
+    _s=$(baca_env "$_e" SIDIK_RSA); [ -n "$_s" ] && printf ' %sRSA    %s %s\n' "$W_D" "$W_N" "$_s"
+    if [ "$(baca_env "$_e" TEROWONGAN)" = 1 ]; then _t=$(k "diizinkan" "allowed"); else _t=$(k "mati" "off"); fi
+    printf ' %s%s%s %s\n' "$W_D" "$(k "Terowongan SSH" "SSH tunnels")" "$W_N" "$_t"
+    _s=$(baca_env "$_e" VERSI); [ -n "$_s" ] && printf ' %s%s%s %s\n' "$W_D" "$(k "Versi" "Version")" "$W_N" "$_s"
+  fi
+  printf '%s%s%s\n' "$W_D" "$(garis 50)" "$W_N"
+  printf ' %s%s%s  %s%s\n' "$W_D" "$(k "Bantuan" "Help")" "$W_N" "${_pd:+$_pd · }" "$(k "vps bantuan · vps sandi" "vps help · vps password")"
+}
 
 cmd_status() {
   _os="?"; [ -r /etc/os-release ] && _os=$(. /etc/os-release; echo "${PRETTY_NAME:-$NAME}")
@@ -399,7 +465,7 @@ case "${2:-}" in -h|--help|bantuan|help) bantuan_perintah "$1"; exit 0 ;; esac
 case "${1:-}" in
   '') cmd_ringkas ;;
   -h|--help|bantuan|help) bantuan_perintah "${2:-}" ;;
-  info) cmd_info ;;
+  info) shift; cmd_info "$@" ;;
   status) cmd_status ;;
   aplikasi|apps|app) cmd_aplikasi ;;
   sandi|password|passwd) cmd_sandi ;;

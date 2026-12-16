@@ -242,6 +242,31 @@ PW='Sandi-Panel-456'
 s true || gagal "ROOT_PASSWORD tidak berlaku"
 [ "$(ssh "${SSHO[@]}" -p "$PORT" -i "$KERJA/kunci" -o PasswordAuthentication=no root@127.0.0.1 'echo kunci-ok')" = kunci-ok ] || gagal "masuk dengan kunci gagal"
 
+langkah "10b. protokol panel: sandi-hash"
+# Panel menulis <id>.minta.tmp lalu rename ke <id>.minta; jawaban <id>.jawab (baris 1 = kode).
+M="$DIR/.vpslite/run/minta"
+minta_panel() {
+  local id="uji$RANDOM"
+  printf '%s\n' "$1" | tulis_panel "$M/$id.minta.tmp" && sudo mv "$M/$id.minta.tmp" "$M/$id.minta"
+  for _ in $(seq 1 60); do
+    if sudo test -f "$M/$id.jawab"; then sudo cat "$M/$id.jawab"; sudo rm -f "$M/$id.jawab"; return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+H=$(openssl passwd -6 'Sandi-Panel-123')
+minta_panel "sandi-hash $H" | head -n 1 | grep -qx 0 || gagal "sandi-hash ditolak"
+sleep 4; PW='Sandi-Panel-123'
+s true || gagal "sandi dari panel tidak berlaku"
+sudo test -s "$DIR/.vpslite/run/sandi-dari-panel" || gagal "tanda sandi-dari-panel tidak ditulis"
+minta_panel 'sandi-hash bukan:hash' | head -n 1 | grep -qx 1 || gagal "hash rusak diterima"
+minta_panel 'sandi-hash $6$a$b:0:0' | head -n 1 | grep -qx 1 || gagal "hash dengan titik dua diterima"
+s true || gagal "hash rusak mengubah sandi"
+# Kembalikan sandi variabel panel (langkah 12 memasang ulang dengan ROOT_PASSWORD).
+minta_panel "sandi-hash $(openssl passwd -6 'Sandi-Panel-456')" | head -n 1 | grep -qx 0 || gagal "sandi-hash kedua ditolak"
+sleep 4; PW='Sandi-Panel-456'
+s true || gagal "sandi kedua dari panel tidak berlaku"
+
 if [ "$DISTRO" = debian-13 ]; then
   langkah "11. nginx lewat apt: systemctl dari skrip paket"
   s 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx curl > /root/nginx.log 2>&1' || { s 'tail -n 30 /root/nginx.log'; gagal "pasang nginx gagal"; }
@@ -252,6 +277,23 @@ if [ "$DISTRO" = debian-13 ]; then
   s 'curl -fsS -o /dev/null -w "%{http_code}\n" http://127.0.0.1/' | grep -q 200 || gagal "nginx tidak menjawab"
   s 'systemctl stop nginx'; sleep 1
   [ "$(s 'systemctl is-active nginx' || true)" = inactive ] || gagal "nginx tidak berhenti"
+
+  langkah "11b. protokol panel: aplikasi-pasang dengan port"
+  minta_panel 'aplikasi-pasang nginx 2301' | head -n 1 | grep -qx 0 || gagal "aplikasi-pasang ditolak"
+  minta_panel 'aplikasi-pasang redis' | head -n 1 | grep -qx 2 || gagal "pasang kedua bersamaan tidak ditolak"
+  J="$DIR/rootfs/var/lib/vpslite/aplikasi/nginx.json"
+  for _ in $(seq 1 120); do sudo grep -qs '"status":"terpasang"' "$J" && break; sleep 2; done
+  sudo cat "$J" || true
+  sudo grep -q '"status":"terpasang"' "$J" || { sudo tail -n 30 "$DIR/.vpslite/log/aplikasi-nginx.log" || true; gagal "aplikasi nginx tidak terpasang"; }
+  sudo grep -q '"port":"2301"' "$J" || gagal "status aplikasi nginx tanpa port"
+  [ "$(sudo stat -c %a "$J")" = 600 ] || gagal "status aplikasi bukan 0600"
+  sudo test -e "$DIR/.vpslite/run/aplikasi.kunci" && gagal "kunci aplikasi tidak dilepas"
+  s 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:2301/' | grep -qx 200 || gagal "nginx tidak di port 2301"
+  s 'NO_COLOR=1 vps aplikasi' | grep -q 'nginx' || gagal "vps aplikasi tidak menampilkan nginx"
+  minta_panel 'aplikasi-hapus nginx' | head -n 1 | grep -qx 0 || gagal "aplikasi-hapus ditolak"
+  for _ in $(seq 1 30); do sudo test -e "$J" || break; sleep 2; done
+  sudo test -e "$J" && gagal "status aplikasi tidak dihapus"
+  [ "$(s 'systemctl is-active nginx' || true)" != active ] || gagal "nginx masih jalan sesudah aplikasi-hapus"
 fi
 
 if [ "$LENGKAP" = lengkap ]; then

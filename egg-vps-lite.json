@@ -150,6 +150,16 @@
             "field_type": "text"
         },
         {
+            "name": "Nama layanan (admin)",
+            "description": "Nama hosting yang tampil di kartu vps info dan banner, mis. SairiHost. Kosong = VPS Lite.",
+            "env_variable": "NAMA_LAYANAN",
+            "default_value": "",
+            "user_viewable": false,
+            "user_editable": false,
+            "rules": "nullable|string|max:40|regex:/^[A-Za-z0-9 ._-]*$/",
+            "field_type": "text"
+        },
+        {
             "name": "Mirror distro (admin)",
             "description": "Alamat mirror image distro (berkas <distro>-<arch>.tar.xz dan .sha256). Kosong = langsung dari images.linuxcontainers.org. Bila mirror gagal, otomatis pindah ke server resmi.",
             "env_variable": "CERMIN",

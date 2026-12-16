@@ -126,30 +126,53 @@ alamat() {
   done
 }
 HOST=$(alamat)
-H=${HOST:-$(pilih "<alamat-server>" "<server-address>")}
 RAM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' "$DATA/proc/meminfo" 2>/dev/null)
 CPU_N=$(grep -c '^processor' "$DATA/proc/cpuinfo" 2>/dev/null)
-masuk=$(pilih "sandi root" "root password")
-[ -s "$ROOTFS/root/.ssh/authorized_keys" ] && masuk=$(pilih "sandi root atau kunci SSH" "root password or SSH key")
-nyala "${SANDI_SSH:-1}" || masuk=$(pilih "kunci SSH saja" "SSH key only")
+# sidik KUNCI_HOST -> "SHA256:..." seperti ssh-keygen -lf (dihitung sendiri: dropbearkey lama mencetak MD5).
+sidik() {
+  local b hex
+  b=$(/opt/vpslite/dropbear/dropbearkey -y -f "$1" 2>/dev/null | awk '/^(ssh-|ecdsa-)/{print $2; exit}')
+  [ -n "$b" ] || return 0
+  hex=$(printf '%s' "$b" | base64 -d 2>/dev/null | sha256sum | cut -d' ' -f1)
+  [ ${#hex} = 64 ] || return 0
+  # shellcheck disable=SC2059
+  printf 'SHA256:%s' "$(printf "$(sed 's/../\\x&/g' <<<"$hex")" | base64 -w0 | tr -d '=')"
+}
+IP_TAMPIL=""
+if [ -n "$HOST" ] && ! [[ "$HOST" =~ ^[0-9.]+$ ]] && ip_publik "${SERVER_IP:-}"; then IP_TAMPIL=$SERVER_IP; fi
+JUMLAH_KUNCI=$(grep -c '^[^#[:space:]]' "$ROOTFS/root/.ssh/authorized_keys" 2>/dev/null) || JUMLAH_KUNCI=0
+MEREK=$(printf '%s' "${NAMA_LAYANAN:-}" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-40)
+nyala "${SANDI_SSH:-1}" && SANDI_01=1 || SANDI_01=0
+nyala "${IZIN_TEROWONGAN:-0}" && TER_01=1 || TER_01=0
 {
-  pilih "VPS Lite · $NAMA_DISTRO" "VPS Lite · $NAMA_DISTRO"
-  echo "  SSH   : ssh root@$H -p $PORT"
-  echo "  SFTP  : sftp -P $PORT root@$H"
-  pilih "  Masuk : $masuk" "  Login : $masuk"
-  echo "  RAM   : ${RAM_MB:-?} MB · CPU: ${CPU_N:-?}"
-  [ -z "$HOST" ] && pilih "  Alamat server ada di tab Network panel." "  The server address is in the panel's Network tab."
-} > "$RUN/info.txt"
+  echo "MEREK=${MEREK:-VPS Lite}"
+  echo "DISTRO=$DISTRO_SEKARANG"
+  echo "NAMA_DISTRO=$NAMA_DISTRO"
+  echo "HOST=$HOST"
+  echo "IP=$IP_TAMPIL"
+  echo "PORT=$PORT"
+  echo "RAM_MB=${RAM_MB:-}"
+  echo "CPU_N=${CPU_N:-}"
+  echo "LOKASI=${P_SERVER_LOCATION:-}"
+  echo "SANDI_SSH=$SANDI_01"
+  echo "JUMLAH_KUNCI=$JUMLAH_KUNCI"
+  echo "TEROWONGAN=$TER_01"
+  echo "SIDIK_ED25519=$(sidik "$DATA/kunci/dropbear_ed25519_host_key")"
+  echo "SIDIK_RSA=$(sidik "$DATA/kunci/dropbear_rsa_host_key")"
+  echo "VERSI=$(vpslite versi 2>/dev/null)"
+} | tr -d '\r' > "$RUN/info.env.baru" && mv -f "$RUN/info.env.baru" "$RUN/info.env"
 
-C=$'\033[36m'; W=$'\033[1;37m'; Y=$'\033[1;33m'; N=$'\033[0m'
+# Kartu vps info: info.txt (tanpa warna, untuk !info konsol) dan banner (berwarna).
+kartu() { env "$@" VPSLITE_LIB="$OPT/dalam" VPSLITE_RUN="$RUN" VPSLITE_BAHASA="$BAHASA" sh "$OPT/dalam/vps" info; }
+kartu NO_COLOR=1 > "$RUN/info.txt" 2>/dev/null
+Y=$'\033[1;33m'; W=$'\033[1;37m'; N=$'\033[0m'
 echo
-echo "${C}╭──────────────────────────────────────────────╮${N}"
-sed "s/^/${C}│${N} /" "$RUN/info.txt"
+kartu VPSLITE_WARNA=1 2>/dev/null
 if [ -n "$SANDI_BARU" ]; then
-  echo "${C}│${N} ${Y}$(pilih "Sandi root" "Root password"): $SANDI_BARU${N}"
-  echo "${C}│${N} $(pilih "(catat sekarang; ganti dengan: passwd)" "(write it down; change it with: passwd)")"
+  echo
+  echo " ${Y}$(pilih "Sandi root" "Root password"): $SANDI_BARU${N}"
+  echo " $(pilih "(catat sekarang; ganti dengan: passwd atau vps sandi)" "(write it down; change it with: passwd or vps password)")"
 fi
-echo "${C}╰──────────────────────────────────────────────╯${N}"
 echo "${W}● VPS Lite online${N} · $(pilih "ketik !bantuan untuk tombol, vps untuk perintah" "type !help for keys, vps for commands")"
 echo
 
