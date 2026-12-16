@@ -37,6 +37,8 @@ gagal() { echo "GAGAL: $*"; exit 1; }
 peringatan() { echo "PERINGATAN: $*"; }
 langkah() { echo; echo "== $* =="; }
 polos() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
+# tulis_panel BERKAS < isi: tulis seperti panel/Wings (berkas milik uid Wings). $KERJA 0700, jadi lewat root lalu chown.
+tulis_panel() { sudo tee "$1" >/dev/null && sudo chown "$UIDW:$UIDW" "$1"; }
 
 jq -r .scripts.installation.script "$AKAR/egg-vps-lite.json" > "$KERJA/instal/install.sh"
 
@@ -136,7 +138,7 @@ if s 'command -v chpasswd' >/dev/null && [ "$ID" != alpine ]; then
 fi
 
 langkah "5. layanan: tambah, nyala sendiri, hidup lagi bila mati"
-s "vps layanan tambah detak --dir /root -- /bin/sh -c 'while :; do date +%s > /root/detak; sleep 1; done'"
+s "vps layanan tambah detak --dir /root -- /bin/sh -c 'while :; do date +%s > /root/detak.t && mv -f /root/detak.t /root/detak; sleep 1; done'"
 sleep 3
 [ "$(s 'systemctl is-active detak')" = active ] || gagal "layanan detak tidak aktif"
 a=$(s 'cat /root/detak'); sleep 3; b=$(s 'cat /root/detak')
@@ -187,8 +189,7 @@ s 'NO_COLOR=1 vps aplikasi' | grep -q 'vps pasang' || gagal "vps aplikasi tidak 
 s 'test -s /run/vpslite/disk-mb' || gagal "disk-mb tidak ditulis pantau"
 [ "$(s 'NO_COLOR=1 vps' | LC_ALL=C.UTF-8 wc -L)" -le 80 ] || gagal "tampilan vps lebih dari 80 kolom"
 # Kartu vps info: merek dari NAMA_LAYANAN, data paket dari panel.env (ditulis panel sebagai uid Wings).
-printf 'PORT_TAMBAHAN=2301,2302\nDISK_MB=5120\nPAKET=$(touch /tmp/kena)\nLOKASI_NAMA=Uji Kota\n' \
-  | sudo -u "#$UIDW" tee "$DIR/.vpslite/run/panel.env" >/dev/null
+printf 'PORT_TAMBAHAN=2301,2302\nDISK_MB=5120\nPAKET=$(touch /tmp/kena)\nLOKASI_NAMA=Uji Kota\n' | tulis_panel "$DIR/.vpslite/run/panel.env"
 out=$(s 'NO_COLOR=1 vps info')
 echo "$out"
 grep -q 'UjiHost' <<<"$out" || gagal "merek tidak tampil"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -160,6 +161,7 @@ func jalankanPantau(args []string) int {
 	sekali := fl.Bool("sekali", false, "jalan sekali lalu keluar")
 	diskAkar := fl.String("disk-akar", "/home/container", "folder yang dihitung sebagai disk terpakai")
 	diskKeluar := fl.String("disk-keluar", "", "berkas angka MB disk terpakai (kosong = mati)")
+	sandiPanel := fl.String("sandi-panel", "/home/container/.vpslite/run/sandi-dari-panel", "tanda sandi root dari panel (sha256 hash), dihapus bila hash root berubah")
 	fl.Parse(args)
 
 	if err := os.MkdirAll(*keluar, 0o755); err != nil {
@@ -192,7 +194,11 @@ func jalankanPantau(args []string) int {
 		if err == nil {
 			shadowWaktu, shadowUkuran = fi.ModTime(), fi.Size()
 		}
-		hash, ok := hashRoot(bacaTeks(shadow) + "\n")
+		isiShadow := bacaTeks(shadow) + "\n"
+		if t := strings.TrimSpace(bacaTeks(*sandiPanel)); t != "" && t != fmt.Sprintf("%x", sha256.Sum256([]byte(fieldHashRoot(isiShadow)))) {
+			os.Remove(*sandiPanel)
+		}
+		hash, ok := hashRoot(isiShadow)
 		st := "ok"
 		switch {
 		case !*sandi:

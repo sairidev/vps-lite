@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +98,36 @@ func TestDiskKeluarDitulis(t *testing.T) {
 	}
 	if strings.TrimSpace(string(b)) != "3" {
 		t.Fatalf("isi %q mau 3", b)
+	}
+}
+
+// sandi-dari-panel berisi sha256 hash root yang dipasang panel; bila hash root berubah
+// (passwd, chpasswd, vps sandi) berkas itu harus hilang supaya panel tahu sandinya kedaluwarsa.
+func TestSandiDariPanelDihapusBilaBerubah(t *testing.T) {
+	d := t.TempDir()
+	os.MkdirAll(filepath.Join(d, "rootfs", "etc"), 0o755)
+	os.MkdirAll(filepath.Join(d, "run"), 0o755)
+	shadow := filepath.Join(d, "rootfs", "etc", "shadow")
+	tanda := filepath.Join(d, "run", "sandi-dari-panel")
+	jalan := func() {
+		rc := jalankanPantau([]string{"--sekali", "--rootfs", filepath.Join(d, "rootfs"), "--keluar", filepath.Join(d, "proc"),
+			"--passwd", filepath.Join(d, "akun", "passwd"), "--status", filepath.Join(d, "run", "st"),
+			"--cgroup", filepath.Join(d, "cg"), "--sandi-panel", tanda})
+		if rc != 0 {
+			t.Fatalf("rc %d", rc)
+		}
+	}
+	hashA := "$6$garamA$hashsatu"
+	os.WriteFile(shadow, []byte("root:"+hashA+":19000:0:99999:7:::\nbin:*:19000::::::\n"), 0o640)
+	os.WriteFile(tanda, []byte(fmt.Sprintf("%x\n", sha256.Sum256([]byte(hashA)))), 0o644)
+	jalan()
+	if _, err := os.Stat(tanda); err != nil {
+		t.Fatalf("hash sama, tanda tidak boleh hilang: %v", err)
+	}
+	os.WriteFile(shadow, []byte("root:$y$j9T$garamB$hashdua:19001:0:99999:7:::\n"), 0o640)
+	jalan()
+	if _, err := os.Stat(tanda); !os.IsNotExist(err) {
+		t.Fatalf("hash berubah, tanda harus hilang (err %v)", err)
 	}
 }
 

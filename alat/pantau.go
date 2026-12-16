@@ -118,6 +118,16 @@ func hashRoot(shadow string) (string, bool) {
 	return "", false
 }
 
+// fieldHashRoot: kolom sandi baris root di /etc/shadow apa adanya (jenis apa pun), "" bila tidak ada.
+func fieldHashRoot(shadow string) string {
+	for _, l := range strings.Split(shadow, "\n") {
+		if f := strings.Split(strings.TrimRight(l, "\r"), ":"); len(f) >= 2 && f[0] == "root" {
+			return f[1]
+		}
+	}
+	return ""
+}
+
 func barisPasswd(hash string, uid, gid int, home, shell string) string {
 	return fmt.Sprintf("root:%s:%d:%d:VPS Lite:%s:%s\n", hash, uid, gid, home, shell)
 }
