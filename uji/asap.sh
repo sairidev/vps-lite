@@ -176,6 +176,16 @@ done
 s 'NO_COLOR=1 vps bantuan layanan' | grep -q 'vps layanan tambah' || gagal "vps bantuan layanan"
 lebar=$(s 'NO_COLOR=1 vps bantuan; for c in info sandi distro pasang-ulang cadangan pasang aplikasi layanan; do NO_COLOR=1 vps bantuan $c; done' | LC_ALL=C.UTF-8 wc -L)
 [ "$lebar" -le 80 ] || gagal "bantuan lebih dari 80 kolom ($lebar)"
+out=$(s 'NO_COLOR=1 vps')
+echo "$out"
+grep -q 'RAM' <<<"$out" && grep -q 'layanan jalan' <<<"$out" || gagal "vps tidak menampilkan status"
+if grep -q 'ssh root@' <<<"$out"; then gagal "vps masih menampilkan baris SSH"; fi
+grep -q 'vps aplikasi' <<<"$out" || gagal "petunjuk vps aplikasi tidak ada"
+t0=$(date +%s); s 'vps >/dev/null'; [ $(( $(date +%s) - t0 )) -le 4 ] || gagal "vps lebih dari 4 detik"
+s 'NO_COLOR=1 vps layanan' | grep -qE 'Belum ada layanan|●' || gagal "vps layanan tidak menampilkan daftar"
+s 'NO_COLOR=1 vps aplikasi' | grep -q 'vps pasang' || gagal "vps aplikasi tidak menampilkan cara pasang"
+s 'test -s /run/vpslite/disk-mb' || gagal "disk-mb tidak ditulis pantau"
+[ "$(s 'NO_COLOR=1 vps' | LC_ALL=C.UTF-8 wc -L)" -le 80 ] || gagal "tampilan vps lebih dari 80 kolom"
 
 langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"

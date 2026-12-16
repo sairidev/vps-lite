@@ -3,11 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,6 +96,22 @@ func batasTampil(batas int64, ok bool, paket, pakai int64) int64 {
 	return batas
 }
 
+// ukuranFolder menjumlah ukuran berkas biasa di bawah akar (byte). Symlink tidak diikuti,
+// galat izin dilewati. Dipakai untuk "disk terpakai" (yang dihitung Wings = seluruh folder server).
+func ukuranFolder(akar string) int64 {
+	var n int64
+	filepath.WalkDir(akar, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, e := d.Info(); e == nil {
+			n += fi.Size()
+		}
+		return nil
+	})
+	return n
+}
+
 // buatOnline mengisi /sys/devices/system/cpu/online palsu: dibaca glibc (sysconf
 // _SC_NPROCESSORS_ONLN, dipakai Python os.cpu_count, make, dsb).
 func buatOnline(n int) string {
@@ -130,17 +148,19 @@ func tulisAtomik(p, isi string, mode os.FileMode) error {
 }
 
 func jalankanPantau(args []string) int {
-	fs := flag.NewFlagSet("pantau", flag.ExitOnError)
-	rootfs := fs.String("rootfs", "/home/container/rootfs", "akar sistem VPS")
-	keluar := fs.String("keluar", "/home/container/.vpslite/proc", "folder berkas /proc palsu")
-	passwd := fs.String("passwd", "/home/container/.vpslite/akun/passwd", "berkas passwd untuk Dropbear")
-	status := fs.String("status", "/home/container/.vpslite/run/sandi-status", "status sinkron sandi")
-	cg := fs.String("cgroup", "/sys/fs/cgroup", "akar cgroup")
-	memMB := fs.Int64("memori-mb", 0, "RAM paket (MB) bila cgroup tak membatasi")
-	sandi := fs.Bool("sandi", true, "izinkan masuk SSH dengan sandi")
-	shell := fs.String("shell", "/usr/local/bin/vps-masuk", "shell masuk")
-	sekali := fs.Bool("sekali", false, "jalan sekali lalu keluar")
-	fs.Parse(args)
+	fl := flag.NewFlagSet("pantau", flag.ExitOnError)
+	rootfs := fl.String("rootfs", "/home/container/rootfs", "akar sistem VPS")
+	keluar := fl.String("keluar", "/home/container/.vpslite/proc", "folder berkas /proc palsu")
+	passwd := fl.String("passwd", "/home/container/.vpslite/akun/passwd", "berkas passwd untuk Dropbear")
+	status := fl.String("status", "/home/container/.vpslite/run/sandi-status", "status sinkron sandi")
+	cg := fl.String("cgroup", "/sys/fs/cgroup", "akar cgroup")
+	memMB := fl.Int64("memori-mb", 0, "RAM paket (MB) bila cgroup tak membatasi")
+	sandi := fl.Bool("sandi", true, "izinkan masuk SSH dengan sandi")
+	shell := fl.String("shell", "/usr/local/bin/vps-masuk", "shell masuk")
+	sekali := fl.Bool("sekali", false, "jalan sekali lalu keluar")
+	diskAkar := fl.String("disk-akar", "/home/container", "folder yang dihitung sebagai disk terpakai")
+	diskKeluar := fl.String("disk-keluar", "", "berkas angka MB disk terpakai (kosong = mati)")
+	fl.Parse(args)
 
 	if err := os.MkdirAll(*keluar, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "pantau:", err)
@@ -194,8 +214,24 @@ func jalankanPantau(args []string) int {
 		tulisAtomik(*status, st+"\n", 0o644)
 	}
 
+	hitungDisk := func() {
+		if *diskKeluar == "" {
+			return
+		}
+		os.MkdirAll(filepath.Dir(*diskKeluar), 0o755)
+		tulisAtomik(*diskKeluar, fmt.Sprintf("%d\n", ukuranFolder(*diskAkar)>>20), 0o644)
+	}
+	if *sekali {
+		hitungDisk()
+	}
+	var diskJalan atomic.Bool
+
 	putaran := 0
 	for {
+		// Disk dihitung di latar tiap 120 detik (putaran pertama langsung) supaya /proc palsu tetap segar.
+		if !*sekali && putaran%120 == 0 && diskJalan.CompareAndSwap(false, true) {
+			go func() { defer diskJalan.Store(false); hitungDisk() }()
+		}
 		tulisAtomik(filepath.Join(*keluar, "meminfo"), buatMeminfo(c.memori()), 0o644)
 		nn, u, s := c.cpu(host)
 		if nn > 0 {

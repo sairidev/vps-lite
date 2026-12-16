@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,6 +62,40 @@ func TestBatasTampilPakaiPaket(t *testing.T) {
 		if d := batasTampil(c.batas, c.ok, c.paket, c.pakai); d != c.mau {
 			t.Errorf("%+v: dapat %d", c, d/mb)
 		}
+	}
+}
+
+func TestUkuranFolder(t *testing.T) {
+	d := t.TempDir()
+	luar := t.TempDir()
+	os.WriteFile(filepath.Join(d, "a"), make([]byte, 1000), 0o644)
+	os.MkdirAll(filepath.Join(d, "sub"), 0o755)
+	os.WriteFile(filepath.Join(d, "sub", "b"), make([]byte, 2000), 0o644)
+	os.WriteFile(filepath.Join(luar, "besar"), make([]byte, 5000), 0o644)
+	if err := os.Symlink(filepath.Join(luar, "besar"), filepath.Join(d, "tautan")); err != nil {
+		t.Skip("symlink tidak didukung di sini:", err)
+	}
+	if n := ukuranFolder(d); n != 3000 {
+		t.Fatalf("dapat %d mau 3000", n)
+	}
+}
+
+func TestDiskKeluarDitulis(t *testing.T) {
+	d := t.TempDir()
+	os.WriteFile(filepath.Join(d, "isi"), make([]byte, 3<<20), 0o644)
+	keluar := filepath.Join(d, "run", "disk-mb")
+	rc := jalankanPantau([]string{"--sekali", "--rootfs", filepath.Join(d, "rootfs"), "--keluar", filepath.Join(d, "proc"),
+		"--passwd", filepath.Join(d, "akun", "passwd"), "--status", filepath.Join(d, "run", "st"),
+		"--cgroup", filepath.Join(d, "cg"), "--disk-akar", d, "--disk-keluar", keluar})
+	if rc != 0 {
+		t.Fatalf("rc %d", rc)
+	}
+	b, err := os.ReadFile(keluar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(b)) != "3" {
+		t.Fatalf("isi %q mau 3", b)
 	}
 }
 
