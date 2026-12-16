@@ -72,13 +72,13 @@ COPY LICENSE NOTICE /opt/vpslite/
 # Dropbear jalan sebagai pengguna container (uid dari Wings). Akun "root" untuk SSH ditulis
 # oleh "vpslite pantau" ke .vpslite/akun/passwd (hash diambil dari /etc/shadow milik VPS).
 RUN set -e; \
-    sed -i 's/\r$//' /opt/vpslite/*.sh /opt/vpslite/tmux.conf /opt/vpslite/dalam/umum.sh \
+    sed -i 's/\r$//' /opt/vpslite/*.sh /opt/vpslite/tmux.conf /opt/vpslite/dalam/umum.sh /opt/vpslite/dalam/aplikasi.sh \
         /opt/vpslite/dalam/systemctl /opt/vpslite/dalam/service /opt/vpslite/dalam/journalctl /opt/vpslite/dalam/vps \
         /opt/vpslite/dalam/nproc /usr/local/bin/vps-* /entrypoint.sh; \
     chmod 755 /usr/local/bin/vps-* /usr/local/bin/vpslite /usr/local/bin/proot /entrypoint.sh \
         /opt/vpslite/dalam/systemctl /opt/vpslite/dalam/service /opt/vpslite/dalam/journalctl /opt/vpslite/dalam/vps \
         /opt/vpslite/dalam/nproc /opt/vpslite/dalam/sftp-server; \
-    chmod 644 /opt/vpslite/*.sh /opt/vpslite/dalam/umum.sh; \
+    chmod 644 /opt/vpslite/*.sh /opt/vpslite/dalam/umum.sh /opt/vpslite/dalam/aplikasi.sh; \
     echo /usr/local/bin/vps-masuk >> /etc/shells; \
     mkdir -p /home/container; \
     rm -f /etc/shadow /etc/shadow-; \

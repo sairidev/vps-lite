@@ -101,7 +101,7 @@
         },
         {
             "name": "Aplikasi siap pakai",
-            "description": "Opsional, dipasang sekali saat sistem dipasang. Pisahkan dengan koma: nodejs, python, php, nginx, mariadb, redis. Layanannya (nginx, mariadb, redis, php-fpm) langsung nyala sendiri. Bisa juga nanti: vps pasang <aplikasi>.",
+            "description": "Opsional, dipasang sekali saat sistem dipasang. Pisahkan dengan koma, misalnya: nodejs, python, php, java, golang, nginx, mariadb, redis. Aplikasi web (WordPress, Gitea, n8n, dll) dipasang dari tab VPS › Aplikasi setelah VPS menyala. Bisa juga nanti: vps pasang <aplikasi>.",
             "env_variable": "APLIKASI",
             "default_value": "",
             "user_viewable": true,

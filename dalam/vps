@@ -1,8 +1,11 @@
 #!/bin/sh
 # Perintah bantuan VPS Lite di dalam VPS.
 . "${VPSLITE_LIB:-/usr/local/lib/vpslite}/umum.sh"
+. "${VPSLITE_LIB:-/usr/local/lib/vpslite}/aplikasi.sh"
 
-APLIKASI_ADA="nodejs python php nginx mariadb redis"
+APLIKASI_ADA="nodejs python php nginx mariadb redis $APLIKASI_BARU"
+# daftar_aplikasi: semua id aplikasi, dibungkus ~64 kolom dan diberi indentasi.
+daftar_aplikasi() { printf '%s\n' "$APLIKASI_ADA" | fold -s -w 64 | sed 's/ *$//; s/^/  /'; }
 
 # k ID EN -> teks sesuai bahasa (satu baris, tanpa baris baru)
 k() { if [ "$BAHASA" = en ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
@@ -55,9 +58,11 @@ bantuan_perintah() {
       baris_cmd "vps cadangan hapus NAMA" "$(k "hapus satu cadangan" "delete one backup")" ;;
     pasang|install)
       kelompok "vps pasang APLIKASI..."
-      abu "  $(k "Aplikasi: $APLIKASI_ADA" "Apps: $APLIKASI_ADA")"
+      abu "  $(k "Aplikasi:" "Apps:")"
+      abu "$(daftar_aplikasi)"
       abu "  $(k "Layanannya langsung nyala dan ikut nyala saat restart." "Their services start now and on every restart.")"
-      abu "  $(k "--port N: nginx mendengar di port N (port tambahan server)." "--port N: nginx listens on port N (an extra server port).")"
+      abu "  $(k "--port N: aplikasi web memakai port N (port tambahan server)." "--port N: web apps use port N (an extra server port).")"
+      abu "  $(k "Tanpa --port: port tambahan pertama yang belum dipakai." "Without --port: the first unused extra port.")"
       abu "  $(k "Hapus: vps hapus-aplikasi NAMA [data]" "Remove: vps uninstall NAME [data]")" ;;
     aplikasi|apps|app)
       kelompok "vps aplikasi"
@@ -197,6 +202,10 @@ aplikasi_terpasang() {
   for _a in $APLIKASI_ADA; do
     if grep -qs '"status":"terpasang"' "/var/lib/vpslite/aplikasi/$_a.json"; then echo "$_a"; continue; fi
     case "$_a" in
+      nodejs|python|php|nginx|mariadb|redis) ;;
+      *) terpasang_baru "$_a" && echo "$_a"; continue ;;
+    esac
+    case "$_a" in
       nodejs) command -v node >/dev/null 2>&1 && echo nodejs ;;
       python) command -v python3 >/dev/null 2>&1 && echo python ;;
       php) { command -v php >/dev/null 2>&1 || ls /usr/sbin/php-fpm* >/dev/null 2>&1; } && echo php ;;
@@ -214,7 +223,7 @@ cmd_aplikasi() {
   else kotak_baris "$(k "Belum ada aplikasi terpasang." "No apps installed yet.")"; fi
   kotak_bawah
   kelompok "$(k "Bisa dipasang" "Available")"
-  printf '  %s\n' "$APLIKASI_ADA"
+  daftar_aplikasi
   kelompok "$(k "Perintah" "Command")"
   baris_cmd "vps pasang NAMA" "$(k "pasang aplikasi" "install an app")"
   abu "$(k "Lebih mudah: panel › VPS › Aplikasi" "Easier: panel › VPS › Apps")"
@@ -350,12 +359,14 @@ json_aman() { printf '%s' "$1" | tr -d '"\\' | tr -d '\000-\037'; }
 status_aplikasi() {
   mkdir -p "$DIR_APL" 2>/dev/null || return 0
   _url=""
-  if [ -n "$PORT_APL" ] && [ "$1" = nginx ]; then
-    _hs=$(baca_env "$VR/info.env" HOST); [ -n "$_hs" ] && _url="http://$_hs:$PORT_APL/"
+  # JALUR_APL: halaman awal aplikasi yang bukan "/" (mis. PocketBase "/_/").
+  if [ -n "$PORT_APL" ] && { [ "$1" = nginx ] || [ -n "${JALUR_APL:-}" ]; }; then
+    _hs=$(baca_env "$VR/info.env" HOST); [ -n "$_hs" ] && _url="http://$_hs:$PORT_APL${JALUR_APL:-/}"
   fi
   ( umask 077
-    printf '{"id":"%s","status":"%s","port":"%s","url":"%s","user":"","sandi":"","pesan":"%s","waktu":%s}\n' \
-      "$1" "$2" "$PORT_APL" "$(json_aman "$_url")" "$(json_aman "${3:-}")" "$(date +%s)" > "$DIR_APL/.$1.json.baru" &&
+    printf '{"id":"%s","status":"%s","port":"%s","url":"%s","user":"%s","sandi":"%s","pesan":"%s","waktu":%s}\n' \
+      "$1" "$2" "$PORT_APL" "$(json_aman "$_url")" "$(json_aman "${AKUN_USER:-}")" "$(json_aman "${AKUN_SANDI:-}")" \
+      "$(json_aman "${3:-}")" "$(date +%s)" > "$DIR_APL/.$1.json.baru" &&
     chmod 600 "$DIR_APL/.$1.json.baru" && mv -f "$DIR_APL/.$1.json.baru" "$DIR_APL/$1.json" )
 }
 
@@ -370,6 +381,33 @@ port_nginx() {
   return 1
 }
 
+# Situs bawaan nginx Alpine hanya "return 404": ganti dengan halaman sambutan di /var/www/html.
+situs_nginx() {
+  _f=/etc/nginx/http.d/default.conf
+  [ -f "$_f" ] && grep -qE '^[[:space:]]*return[[:space:]]+404;' "$_f" || return 0
+  sed -i -E 's|^([[:space:]]*)return[[:space:]]+404;|\1root /var/www/html; index index.html;|' "$_f"
+  mkdir -p /var/www/html
+  [ -e /var/www/html/index.html ] || cat > /var/www/html/index.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>nginx jalan</title>
+<body style="font-family:system-ui,sans-serif;background:#0e0e0e;color:#f4f4f2;display:grid;place-items:center;height:100vh;margin:0">
+<div><h1>nginx jalan di VPS Lite</h1><p>Ganti halaman ini di <code>/var/www/html</code>.</p></div>
+EOF
+}
+
+pasang_mariadb() {
+  _pm=0
+  case "$MGR" in
+    apt|dnf) pasang_pk mariadb-server ;; apk) pasang_pk mariadb mariadb-client ;; *) pasang_pk mariadb ;;
+  esac || _pm=1
+  if [ ! -d /var/lib/mysql/mysql ] && command -v mariadb-install-db >/dev/null 2>&1; then
+    mariadb-install-db --user=mysql --basedir=/usr --datadir=/var/lib/mysql >/dev/null 2>&1 || true
+  fi
+  mkdir -p /run/mysqld 2>/dev/null
+  pastikan_unit mariadb "/usr/bin/mariadbd --user=mysql"
+  nyalakan mariadb
+  return $_pm
+}
+
 cmd_pasang() {
   TANPA_MULAI=0; PANEL=0; PORT_APL=""
   while [ $# -gt 0 ]; do
@@ -380,8 +418,12 @@ cmd_pasang() {
       *) break ;;
     esac
   done
-  [ $# -gt 0 ] || { pilih "Pakai: vps pasang nodejs|python|php|nginx|mariadb|redis" "Usage: vps install nodejs|python|php|nginx|mariadb|redis"; exit 1; }
-  for _a in "$@"; do _id=$(nama_aplikasi "$_a"); [ -n "$_id" ] && status_aplikasi "$_id" memasang; done
+  [ $# -gt 0 ] || { pilih "Pakai: vps pasang [--port N] APLIKASI..." "Usage: vps install [--port N] APP..."; daftar_aplikasi; exit 1; }
+  PORT_CLI=$PORT_APL
+  for _a in "$@"; do
+    _id=$(nama_aplikasi "$_a")
+    [ -n "$_id" ] && ( PORT_APL=""; butuh_port "$_id" && PORT_APL=$PORT_CLI; status_aplikasi "$_id" memasang )
+  done
   MGR=$(pengelola_paket)
   if [ -z "$MGR" ]; then
     for _a in "$@"; do _id=$(nama_aplikasi "$_a"); [ -n "$_id" ] && status_aplikasi "$_id" gagal "pengelola paket tidak dikenali"; done
@@ -392,6 +434,9 @@ cmd_pasang() {
   for _a in "$@"; do
     pilih "== Memasang $_a ==" "== Installing $_a =="
     _sebelum=$_rc; _rc=0
+    # Per aplikasi: akun dan alasan gagal kosong; port hanya untuk aplikasi web.
+    AKUN_USER=""; AKUN_SANDI=""; PESAN_APL=""; JALUR_APL=""
+    PORT_APL=""; _id=$(nama_aplikasi "$_a"); butuh_port "${_id:-$_a}" && PORT_APL=$PORT_CLI
     case "$_a" in
       nodejs|node)
         case "$MGR" in zypper) pasang_pk nodejs npm || pasang_pk nodejs-default npm-default ;; *) pasang_pk nodejs npm ;; esac || _rc=1 ;;
@@ -404,6 +449,7 @@ cmd_pasang() {
         pasang_pk nginx || _rc=1
         mkdir -p /run/nginx /var/lib/nginx/tmp 2>/dev/null
         pastikan_unit nginx "/usr/sbin/nginx -g 'daemon off;'"
+        situs_nginx
         if [ -n "$PORT_APL" ]; then port_nginx "$PORT_APL" || galat "Situs bawaan nginx tidak ditemukan; port tidak diubah." "Default nginx site not found; port not changed."; fi
         nyalakan nginx
         if [ "$TANPA_MULAI" = 0 ] && [ "$_rc" = 0 ]; then
@@ -427,15 +473,9 @@ cmd_pasang() {
         fi
         [ -n "$_fpm" ] && nyalakan "$_fpm" ;;
       mariadb|mysql)
-        case "$MGR" in
-          apt|dnf) pasang_pk mariadb-server ;; apk) pasang_pk mariadb mariadb-client ;; *) pasang_pk mariadb ;;
-        esac || _rc=1
-        if [ ! -d /var/lib/mysql/mysql ] && command -v mariadb-install-db >/dev/null 2>&1; then
-          mariadb-install-db --user=mysql --basedir=/usr --datadir=/var/lib/mysql >/dev/null 2>&1 || true
-        fi
-        mkdir -p /run/mysqld 2>/dev/null
-        pastikan_unit mariadb "/usr/bin/mariadbd --user=mysql"
-        nyalakan mariadb ;;
+        pasang_mariadb || _rc=1
+        # Sandi root dibuat dan ditampilkan di panel (login root lewat unix_socket tidak jalan di PRoot).
+        if [ "$_rc" = 0 ] && [ "$TANPA_MULAI" = 0 ]; then mariadb_sandi_root && akun_mariadb; fi ;;
       redis|valkey)
         case "$MGR" in
           apt) pasang_pk redis-server; _ru=redis-server ;;
@@ -445,12 +485,15 @@ cmd_pasang() {
           *) pasang_pk redis; _ru=redis ;;
         esac || _rc=1
         nyalakan "$_ru" ;;
-      *) galat "Aplikasi '$_a' tidak dikenal." "Unknown app '$_a'."; _rc=1 ;;
+      *)
+        _baru=$(nama_baru "$_a")
+        if [ -n "$_baru" ]; then pasang_baru "$_baru" || _rc=1
+        else galat "Aplikasi '$_a' tidak dikenal." "Unknown app '$_a'."; _rc=1; fi ;;
     esac
     _id=$(nama_aplikasi "$_a")
     if [ -n "$_id" ]; then
       if [ "$_rc" = 0 ]; then status_aplikasi "$_id" terpasang
-      else status_aplikasi "$_id" gagal "$(k "lihat log pemasangan" "see the install log")"; fi
+      else AKUN_USER=""; AKUN_SANDI=""; status_aplikasi "$_id" gagal "${PESAN_APL:-$(k "lihat log pemasangan" "see the install log")}"; fi
     fi
     [ "$_sebelum" = 1 ] && _rc=1
   done
@@ -462,6 +505,7 @@ nama_aplikasi() {
   case "$1" in
     nodejs|node) echo nodejs ;; python|python3) echo python ;; php) echo php ;; nginx) echo nginx ;;
     mariadb|mysql) echo mariadb ;; redis|valkey) echo redis ;;
+    *) nama_baru "$1" ;;
   esac
 }
 
@@ -475,6 +519,7 @@ unit_aplikasi() {
       for _d in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system; do
         for _f in "$_d"/php*-fpm.service; do [ -e "$_f" ] && basename "$_f" .service; done
       done ;;
+    *) unit_baru "$1" ;;
   esac
 }
 
@@ -496,6 +541,7 @@ cmd_hapus_aplikasi() {
     mariadb:apt|mariadb:dnf) _pk="mariadb-server" ;; mariadb:*) _pk="mariadb" ;;
     redis:apt) _pk="redis-server" ;; redis:pacman) _pk="valkey" ;; redis:*) _pk="redis" ;;
     python:*) _pk="" ;;   # python dipakai sistem; hanya status yang dihapus
+    *) _pk=""; hapus_baru "$_id" "${2:-}" ;;
   esac
   if [ -n "$_pk" ]; then
     # shellcheck disable=SC2086
@@ -508,7 +554,10 @@ cmd_hapus_aplikasi() {
     esac
   fi
   if [ "${2:-}" = data ]; then
-    case "$_id" in mariadb) rm -rf /var/lib/mysql ;; redis) rm -rf /var/lib/redis /var/lib/valkey ;; esac
+    case "$_id" in
+      mariadb) rm -rf /var/lib/mysql /root/.my.cnf "$DIR_APL/.mariadb.sandi" ;;
+      redis) rm -rf /var/lib/redis /var/lib/valkey ;;
+    esac
   fi
   rm -f "$DIR_APL/$_id.json"
   pilih "Aplikasi $_id dihapus." "App $_id removed."

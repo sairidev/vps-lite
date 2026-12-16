@@ -295,6 +295,20 @@ if [ "$DISTRO" = debian-13 ]; then
   for _ in $(seq 1 30); do sudo test -e "$J" || break; sleep 2; done
   sudo test -e "$J" && gagal "status aplikasi tidak dihapus"
   [ "$(s 'systemctl is-active nginx' || true)" != active ] || gagal "nginx masih jalan sesudah aplikasi-hapus"
+
+  langkah "11c. aplikasi baru dari panel: File Browser dengan akun"
+  minta_panel 'aplikasi-pasang docker' | head -n 1 | grep -qx 1 || gagal "aplikasi tak dikenal diterima"
+  minta_panel 'aplikasi-pasang filebrowser 2302' | head -n 1 | grep -qx 0 || gagal "aplikasi-pasang filebrowser ditolak"
+  J="$DIR/rootfs/var/lib/vpslite/aplikasi/filebrowser.json"
+  for _ in $(seq 1 150); do sudo grep -qsE '"status":"(terpasang|gagal)"' "$J" && break; sleep 2; done
+  sudo grep -q '"status":"terpasang"' "$J" || { sudo cat "$J" || true; sudo tail -n 30 "$DIR/.vpslite/log/aplikasi-filebrowser.log" || true; gagal "filebrowser tidak terpasang"; }
+  sudo grep -q '"user":"admin"' "$J" && ! sudo grep -q '"sandi":""' "$J" || gagal "akun filebrowser tidak dicatat"
+  s 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:2302/' | grep -qx 200 || gagal "filebrowser tidak di port 2302"
+  for _ in $(seq 1 20); do sudo test -e "$DIR/.vpslite/run/aplikasi.kunci" || break; sleep 0.5; done
+  minta_panel 'aplikasi-hapus filebrowser data' | head -n 1 | grep -qx 0 || gagal "aplikasi-hapus filebrowser ditolak"
+  for _ in $(seq 1 30); do sudo test -e "$J" || break; sleep 2; done
+  sudo test -e "$J" && gagal "status filebrowser tidak dihapus"
+  s 'test ! -e /var/lib/filebrowser && test ! -e /usr/local/bin/filebrowser' || gagal "data filebrowser tidak dihapus"
 fi
 
 if [ "$LENGKAP" = lengkap ]; then

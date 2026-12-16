@@ -17,7 +17,7 @@ Cukup impor egg dan pakai image-nya. **Wings, node, dan panel tidak perlu diubah
 | **Layanan nyala sendiri** | `systemctl start/stop/enable/status`, `service`, dan `journalctl -u` versi VPS Lite. Membaca unit systemd asli bawaan paket (nginx, mariadb, redis, php-fpm, dll). Layanan yang mati dinyalakan lagi sesuai `Restart=`. |
 | **Program sendiri jadi layanan** | `vps layanan tambah bot --dir /root/bot -- node index.js` |
 | **RAM/CPU sesuai paket** | `free`, `htop`, dan `/proc/meminfo` menampilkan jatah server, bukan angka mesin node. |
-| **Aplikasi sekali pasang** | Variabel *Aplikasi siap pakai* atau `vps pasang nodejs python php nginx mariadb redis`. |
+| **Aplikasi sekali pasang** | 29 aplikasi tanpa Docker: bahasa (Node.js, Python, PHP, Java, Go, Bun, Deno, Rust), database (MariaDB, Redis, PostgreSQL, phpMyAdmin, Adminer), web (Nginx, Caddy, WordPress, PocketBase), alat (PM2, Composer, File Browser, Gitea, code-server, JupyterLab, n8n, Node-RED, ntfy, Uptime Kuma, Memos), dan server Minecraft Paper. Dari panel (tab VPS › Aplikasi) atau `vps pasang [--port N] <aplikasi>`. Aplikasi web memakai port tambahan server. |
 | **Pasang ulang yang aman** | Tombol Reinstall di panel, atau `vps pasang-ulang <distro>`. Sistem lama dipindah ke cadangan dulu (`vps cadangan`). |
 | **Backup panel = snapshot VPS** | Seluruh sistem ada di folder server, jadi backup Wings mencadangkan semuanya. |
 | **Bahasa Indonesia / English** | Variabel *Bahasa*. |
@@ -54,7 +54,7 @@ Catatan untuk admin:
 ```
 vps info | status | sandi | distro
 vps pasang-ulang [distro]        vps cadangan [hapus|pulihkan NAMA]
-vps pasang nodejs python php nginx mariadb redis
+vps pasang [--port N] APLIKASI...  vps hapus-aplikasi APLIKASI [data]
 vps layanan tambah NAMA [--dir FOLDER] -- PERINTAH
 vps layanan hapus NAMA | daftar | log NAMA [-f]
 systemctl start|stop|restart|enable|disable|status NAMA

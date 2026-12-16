@@ -51,8 +51,13 @@ Sesudah `sandi-hash` berhasil, `sandi-dari-panel` berisi sha256 (heksadesimal) d
 `chpasswd`, `vps sandi`). Panel: bila berkas tidak ada atau isinya tidak sama dengan sha256
 hash yang disimpan, tandai sandi tersimpan "mungkin sudah tidak berlaku".
 
-ID aplikasi: `nodejs python php nginx mariadb redis`. PORT: 1–65535, hanya dipakai aplikasi
-yang punya port (nginx: `listen` situs bawaan diganti ke PORT).
+ID aplikasi: `nodejs python php nginx mariadb redis` + `APLIKASI_BARU` di `dalam/aplikasi.sh`
+(java golang bun deno rust pm2 composer postgresql adminer phpmyadmin wordpress filebrowser
+caddy gitea pocketbase codeserver jupyter n8n nodered ntfy uptimekuma memos minecraft).
+`skrip/vps-layanan` membaca daftar itu sendiri, jadi aplikasi baru cukup ditambah di
+`aplikasi.sh` (dan di katalog panel). PORT: 1–65535, hanya dipakai aplikasi di `APLIKASI_PORT`
+(nginx: `listen` situs bawaan diganti ke PORT). Tanpa PORT, aplikasi web memakai port
+tambahan pertama yang belum dipakai (`PORT_TAMBAHAN` di `panel.env`).
 
 ## Status aplikasi `rootfs/var/lib/vpslite/aplikasi/<ID>.json`
 
@@ -61,9 +66,11 @@ yang punya port (nginx: `listen` situs bawaan diganti ke PORT).
 ```
 
 `status`: `memasang` → `terpasang` atau `gagal` (alasan di `pesan`, rincian di
-`.vpslite/log/aplikasi-<ID>.log`). `sandi` hanya diisi aplikasi yang membuat akun; panel
-membacanya sekali, menyimpannya terenkripsi, lalu boleh mengosongkan kolom itu. Berkas
-dihapus oleh `aplikasi-hapus`.
+`.vpslite/log/aplikasi-<ID>.log`). `user`/`sandi` hanya diisi aplikasi yang membuat akun
+(mis. WordPress, Gitea, File Browser, ntfy, phpMyAdmin = root MariaDB; JupyterLab: `sandi`
+= token); panel membacanya sekali, menyimpannya terenkripsi, lalu boleh mengosongkan kolom
+itu. `url` diisi bila halaman masuknya bukan `/` (mis. PocketBase `http://HOST:PORT/_/`);
+kosong = `http://HOST:PORT`. Berkas dihapus oleh `aplikasi-hapus`.
 
 ## Status layanan `.vpslite/run/layanan/<unit>.status`
 

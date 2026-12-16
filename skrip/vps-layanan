@@ -512,7 +512,8 @@ minta_mulai_ulang() {
   [ -n "$p" ] && kill -USR1 "$p" 2>/dev/null
 }
 
-APLIKASI_KATALOG=" nodejs python php nginx mariadb redis "
+# Aplikasi tambahan dibaca dari dalam/aplikasi.sh (satu sumber dengan perintah vps).
+APLIKASI_KATALOG=" nodejs python php nginx mariadb redis $(sed -n 's/^APLIKASI_BARU="\(.*\)"$/\1/p' "$OPT/dalam/aplikasi.sh" 2>/dev/null) "
 KUNCI_APL="$RUN/aplikasi.kunci"
 
 # aplikasi_latar aplikasi-pasang|aplikasi-hapus ID ARG -> 0 dimulai di latar, 1 tidak valid, 2 sibuk.
@@ -520,7 +521,7 @@ KUNCI_APL="$RUN/aplikasi.kunci"
 # systemctl yang dipanggilnya. Satu pekerjaan sekaligus (kunci).
 aplikasi_latar() {
   local aksi=$1 a=$2 x=${3:-} args
-  [[ "$APLIKASI_KATALOG" == *" $a "* ]] || return 1
+  [[ "$a" =~ ^[a-z0-9]+$ && "$APLIKASI_KATALOG" == *" $a "* ]] || return 1
   if [ "$aksi" = aplikasi-pasang ]; then
     args=(pasang --panel)   # opsi sebelum nama aplikasi
     if [ -n "$x" ]; then
