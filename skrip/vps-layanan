@@ -522,11 +522,12 @@ aplikasi_latar() {
   local aksi=$1 a=$2 x=${3:-} args
   [[ "$APLIKASI_KATALOG" == *" $a "* ]] || return 1
   if [ "$aksi" = aplikasi-pasang ]; then
-    args=(pasang --panel "$a")
+    args=(pasang --panel)   # opsi sebelum nama aplikasi
     if [ -n "$x" ]; then
       [[ "$x" =~ ^[0-9]{1,5}$ ]] && [ "$x" -ge 1 ] && [ "$x" -le 65535 ] || return 1
       args+=(--port "$x")
     fi
+    args+=("$a")
   else
     args=(hapus-aplikasi "$a"); [ "$x" = data ] && args+=(data)
   fi

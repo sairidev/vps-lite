@@ -104,7 +104,7 @@ echo "$out"
 [ "$(sed -n 1p <<<"$out")" = 0 ] || gagal "bukan root"
 [ "$(sed -n 2p <<<"$out")" = "$ID" ] || gagal "sistem bukan $ID"
 [ "$(sed -n 3p <<<"$out")" = 42 ] || gagal "perintah tidak jalan"
-docker logs "$NAMA" 2>&1 | polos | grep -q 'ssh root@vps.contoh.test -p 2222' || gagal "alamat SSH dari peta lokasi tidak tampil"
+grep -q 'ssh root@vps.contoh.test -p 2222' <<<"$(docker logs "$NAMA" 2>&1 | polos)" || gagal "alamat SSH dari peta lokasi tidak tampil"
 
 langkah "2. RAM dan CPU sesuai paket"
 # Container diberi 1178 MB seperti Wings (paket 1024 MB + overhead 15%): yang tampil harus angka paket.
@@ -200,7 +200,7 @@ if s 'test -e /tmp/kena' || docker exec "$NAMA" test -e /tmp/kena; then gagal "p
 if grep -q 'SHA256' <<<"$out"; then gagal "sidik jari harus hanya di --lengkap"; fi
 s 'NO_COLOR=1 vps info --lengkap' | grep -q 'SHA256' || gagal "--lengkap tanpa sidik jari"
 [ "$(LC_ALL=C.UTF-8 wc -L <<<"$out")" -le 80 ] || gagal "vps info lebih dari 80 kolom"
-docker logs "$NAMA" 2>&1 | polos | grep -q 'UjiHost' || gagal "banner tidak memakai kartu"
+grep -q 'UjiHost' <<<"$(docker logs "$NAMA" 2>&1 | polos)" || gagal "banner tidak memakai kartu"
 
 langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"
