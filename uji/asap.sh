@@ -164,6 +164,19 @@ sleep 2
 [ "$(s 'cat /root/konsol-ukuran')" = "40 120" ] || gagal "!ukuran tidak jalan ($(s 'cat /root/konsol-ukuran' 2>&1))"
 docker exec "$NAMA" tmux -S /tmp/vpslite/tmux.sock has-session -t vps || gagal "tmux mati sesudah !ukuran"
 
+langkah "6b. tampilan perintah vps"
+hash_root() { s 'sed -n "s/^root:\([^:]*\):.*/\1/p" /etc/shadow'; }
+s 'NO_COLOR=1 vps sandi --help' > "$KERJA/bantuan-sandi" || true
+grep -q 'vps sandi' "$KERJA/bantuan-sandi" || { cat "$KERJA/bantuan-sandi"; gagal "vps sandi --help tidak menampilkan bantuan"; }
+sebelum=$(hash_root)
+for c in "sandi -h" "pasang-ulang --help" "cadangan bantuan" "layanan --help" "pasang --help" "aplikasi --help" "info --help" "distro --help"; do
+  s "NO_COLOR=1 vps $c" >/dev/null || gagal "vps $c keluar dengan galat"
+done
+[ "$sebelum" = "$(hash_root)" ] || gagal "perintah --help mengubah sandi root"
+s 'NO_COLOR=1 vps bantuan layanan' | grep -q 'vps layanan tambah' || gagal "vps bantuan layanan"
+lebar=$(s 'NO_COLOR=1 vps bantuan; for c in info sandi distro pasang-ulang cadangan pasang aplikasi layanan; do NO_COLOR=1 vps bantuan $c; done' | LC_ALL=C.UTF-8 wc -L)
+[ "$lebar" -le 80 ] || gagal "bantuan lebih dari 80 kolom ($lebar)"
+
 langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"
 printf 'put %s /root/sftp.txt\nls /root\n' "$KERJA/kirim.txt" > "$KERJA/sftp.batch"
