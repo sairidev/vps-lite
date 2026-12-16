@@ -106,8 +106,11 @@ echo "$out"
 [ "$(sed -n 3p <<<"$out")" = 42 ] || gagal "perintah tidak jalan"
 grep -q 'ssh root@vps.contoh.test -p 2222' <<<"$(docker logs "$NAMA" 2>&1 | polos)" || gagal "alamat SSH dari peta lokasi tidak tampil"
 # Layar nyala: layar dibersihkan dulu, lalu daftar langkah dan sapaan nyala pertama.
-docker logs "$NAMA" 2>&1 | grep -q $'\033\\[3J' || gagal "layar tidak dibersihkan sebelum kartu"
-nyala=$(docker logs "$NAMA" 2>&1 | polos)
+# Tanpa pipa ke grep -q: dengan pipefail, grep -q yang berhenti duluan membuat docker logs kena SIGPIPE.
+mentah=$(docker logs "$NAMA" 2>&1)
+grep -q $'\033\\[3J' <<<"$mentah" || gagal "layar tidak dibersihkan sebelum kartu"
+nyala=$(polos <<<"$mentah")
+if grep -q 'No such file' <<<"$nyala"; then gagal "galat berkas tampil di konsol saat nyala"; fi
 for t in 'VPS sedang menyala' 'Server SSH aktif di port 2222' 'nyala ke-1' 'Selamat datang'; do
   grep -q "$t" <<<"$nyala" || gagal "layar nyala tanpa '$t'"
 done
@@ -299,7 +302,8 @@ s 'NO_COLOR=1 vps sandi' | grep -q 'menu VPS' || gagal "vps sandi tanpa petunjuk
 [ "$sebelum" = "$(hash_root)" ] || gagal "vps sandi mengubah sandi saat akses disembunyikan"
 konsol '!info'
 sleep 2
-if docker logs "$NAMA" 2>&1 | polos | grep -q 'ssh root@'; then gagal "!info menampilkan akses SSH"; fi
+log=$(docker logs "$NAMA" 2>&1 | polos)
+if grep -q 'ssh root@' <<<"$log"; then gagal "!info menampilkan akses SSH"; fi
 # Kembali seperti langkah 10 (langkah 12 memakai ROOT_PASSWORD).
 minta_panel "sandi-hash $(openssl passwd -6 'Sandi-Panel-456')" | head -n 1 | grep -qx 0 || gagal "sandi-hash pemulihan ditolak"
 jalan -e ROOT_PASSWORD='Sandi-Panel-456' -e SSH_PUBLIC_KEY="$(cat "$KERJA/kunci.pub")"

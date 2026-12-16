@@ -16,7 +16,9 @@ echo $$ > "$RUN/mulai.pid"
 T_MULAI=$(date +%s)
 printf '%s\n' "$T_MULAI" > "$RUN/mulai"
 # Hitungan nyala untuk layar nyala (1 = pertama kali menyala sejak server dibuat).
-NYALA_KE=$(( $(tr -dc 0-9 < "$DATA/nyala-ke" 2>/dev/null || echo 0) + 1 ))
+NYALA_LALU=0
+[ -f "$DATA/nyala-ke" ] && NYALA_LALU=$(tr -dc 0-9 < "$DATA/nyala-ke")
+NYALA_KE=$(( ${NYALA_LALU:-0} + 1 ))
 printf '%s\n' "$NYALA_KE" > "$DATA/nyala-ke"
 [ -t 0 ] && stty -echo 2>/dev/null
 
