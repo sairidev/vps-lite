@@ -43,11 +43,18 @@ cari_sftp() {
 
 # ikat_ganti NAMA: perintah tiruan dari $OPT/dalam/NAMA menimpa perintah asli di dalam VPS.
 ikat_ganti() {
-  local nama=$1 d
+  local nama=$1 d p
   PA+=(-b "$OPT/dalam/$nama:/usr/local/bin/$nama")
   for d in /usr/bin /usr/sbin /bin /sbin; do
     [ -L "$ROOTFS$d" ] && continue
-    if [ -e "$ROOTFS$d/$nama" ] || [ -L "$ROOTFS$d/$nama" ]; then PA+=(-b "$OPT/dalam/$nama:$d/$nama"); fi
+    p="$ROOTFS$d/$nama"
+    # PRoot mengikat sasaran symlink, bukan symlink-nya. Symlink ke program lain (mis. busybox,
+    # yang juga /bin/sh) TIDAK boleh diikat: busybox tertimpa -> "Symbolic link loop".
+    if [ -L "$p" ]; then
+      case "$(readlink "$p")" in "$nama"|*/"$nama") PA+=(-b "$OPT/dalam/$nama:$d/$nama") ;; esac
+    elif [ -e "$p" ]; then
+      PA+=(-b "$OPT/dalam/$nama:$d/$nama")
+    fi
   done
 }
 
