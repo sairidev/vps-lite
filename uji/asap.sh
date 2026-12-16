@@ -59,7 +59,7 @@ jalan() {
     "${CAP_JALAN[@]}" --security-opt no-new-privileges --pids-limit 512 --memory 1178m --cpus 1 --hostname uji-vps \
     -v "$DIR":/home/container -p "$PORT:2222" \
     -e STARTUP=vps-mulai -e SERVER_PORT=2222 -e SERVER_MEMORY=1024 -e SERVER_IP=0.0.0.0 -e P_SERVER_LOCATION=uji \
-    -e ALAMAT_SSH="uji=vps.contoh.test,lain=x.test" -e BAHASA=id -e SANDI_SSH=1 -e IZIN_TEROWONGAN=0 -e UKURAN_KONSOL=100x30 \
+    -e ALAMAT_SSH="uji=vps.contoh.test,lain=x.test" -e BAHASA=id -e SANDI_SSH=1 -e IZIN_TEROWONGAN=0 -e UKURAN_KONSOL=100x30 -e NAMA_LAYANAN=UjiHost \
     "$@" "$IMG" >/dev/null
   tunggu_siap 1
 }
@@ -186,6 +186,20 @@ s 'NO_COLOR=1 vps layanan' | grep -qE 'Belum ada layanan|●' || gagal "vps laya
 s 'NO_COLOR=1 vps aplikasi' | grep -q 'vps pasang' || gagal "vps aplikasi tidak menampilkan cara pasang"
 s 'test -s /run/vpslite/disk-mb' || gagal "disk-mb tidak ditulis pantau"
 [ "$(s 'NO_COLOR=1 vps' | LC_ALL=C.UTF-8 wc -L)" -le 80 ] || gagal "tampilan vps lebih dari 80 kolom"
+# Kartu vps info: merek dari NAMA_LAYANAN, data paket dari panel.env (ditulis panel sebagai uid Wings).
+printf 'PORT_TAMBAHAN=2301,2302\nDISK_MB=5120\nPAKET=$(touch /tmp/kena)\nLOKASI_NAMA=Uji Kota\n' \
+  | sudo -u "#$UIDW" tee "$DIR/.vpslite/run/panel.env" >/dev/null
+out=$(s 'NO_COLOR=1 vps info')
+echo "$out"
+grep -q 'UjiHost' <<<"$out" || gagal "merek tidak tampil"
+grep -q '2301' <<<"$out" || gagal "port tambahan dari panel.env tidak tampil"
+grep -q 'Uji Kota' <<<"$out" || gagal "lokasi dari panel.env"
+grep -q 'ssh root@vps.contoh.test -p 2222' <<<"$out" || gagal "vps info tanpa baris SSH"
+if s 'test -e /tmp/kena' || docker exec "$NAMA" test -e /tmp/kena; then gagal "panel.env dieksekusi"; fi
+if grep -q 'SHA256' <<<"$out"; then gagal "sidik jari harus hanya di --lengkap"; fi
+s 'NO_COLOR=1 vps info --lengkap' | grep -q 'SHA256' || gagal "--lengkap tanpa sidik jari"
+[ "$(LC_ALL=C.UTF-8 wc -L <<<"$out")" -le 80 ] || gagal "vps info lebih dari 80 kolom"
+docker logs "$NAMA" 2>&1 | polos | grep -q 'UjiHost' || gagal "banner tidak memakai kartu"
 
 langkah "7. SFTP"
 echo halo-sftp > "$KERJA/kirim.txt"
