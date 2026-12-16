@@ -70,6 +70,9 @@ jobs:
           cache-from: type=gha,scope=vpslite
           cache-to: type=gha,mode=max,scope=vpslite
       - name: Uji asap
+        # Batas di langkah (bukan job): kalau habis, langkah dihitung gagal, jadi distro beta tetap
+        # ditoleransi (continue-on-error) dan job dorong tidak ikut terlewati.
+        timeout-minutes: 35
         shell: bash
         run: |
           mkdir -p hasil

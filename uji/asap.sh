@@ -86,7 +86,7 @@ case "$DISTRO" in
   almalinux-*) ID=almalinux; PKG='dnf install -y -q nano' ;;
   rocky-*) ID=rocky; PKG='dnf install -y -q nano' ;;
   fedora-*) ID=fedora; PKG='dnf install -y -q nano' ;;
-  arch) ID=arch; PKG='pacman-key --init >/dev/null 2>&1; pacman-key --populate archlinux >/dev/null 2>&1; pacman -Sy --noconfirm nano' ;;
+  arch) ID=arch; PKG='timeout 600 pacman -Sy --noconfirm nano || { timeout 300 pacman-key --init && timeout 300 pacman-key --populate archlinux && timeout 600 pacman -Sy --noconfirm nano; }' ;;
   opensuse-tumbleweed) ID=opensuse-tumbleweed; PKG='zypper -n -q in nano' ;;
   *) gagal "distro tidak dikenal" ;;
 esac
