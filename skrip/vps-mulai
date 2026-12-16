@@ -13,7 +13,11 @@ mkdir -p "$RUN" "$DATA/tmp" "$DATA/proc" "$DATA/akun" "$DATA/kunci" "$DATA/log" 
 chmod 1777 "$DATA/tmp" 2>/dev/null
 printf '%s\n' "$BAHASA" > "$RUN/bahasa"
 echo $$ > "$RUN/mulai.pid"
-date +%s > "$RUN/mulai"
+T_MULAI=$(date +%s)
+printf '%s\n' "$T_MULAI" > "$RUN/mulai"
+# Hitungan nyala untuk layar nyala (1 = pertama kali menyala sejak server dibuat).
+NYALA_KE=$(( $(tr -dc 0-9 < "$DATA/nyala-ke" 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "$NYALA_KE" > "$DATA/nyala-ke"
 [ -t 0 ] && stty -echo 2>/dev/null
 
 # --- 1. sistem ---
@@ -42,7 +46,16 @@ if [ -n "${ROOT_PASSWORD:-}" ]; then
   fi
 elif root_terkunci; then
   SANDI_BARU=$(sandi_acak)
-  atur_hash_root "$(hash_sandi "$SANDI_BARU")"
+  HASH_BARU=$(hash_sandi "$SANDI_BARU")
+  atur_hash_root "$HASH_BARU"
+fi
+# AKSES_DI_KONSOL=0 (diatur Blueprint panel vpslite): alamat SSH/SFTP dan sandi root tidak tampil di konsol.
+# Sandi acak pertama diserahkan ke panel lewat sandi-awal (baris 1 sandi, baris 2 tanda), panel mengambil lalu menghapusnya.
+nyala "${AKSES_DI_KONSOL:-1}" && AKSES_01=1 || AKSES_01=0
+if [ "$AKSES_01" = 0 ] && [ -n "$SANDI_BARU" ]; then
+  tanda=$(printf '%s' "$HASH_BARU" | sha256sum | cut -d' ' -f1)
+  ( umask 077; printf '%s\n%s\n' "$SANDI_BARU" "$tanda" > "$RUN/sandi-awal.baru" ) && mv -f "$RUN/sandi-awal.baru" "$RUN/sandi-awal"
+  printf '%s\n' "$tanda" > "$RUN/sandi-dari-panel"
 fi
 if [ -n "${SSH_PUBLIC_KEY:-}" ]; then
   ak="$ROOTFS/root/.ssh/authorized_keys"
@@ -157,6 +170,7 @@ nyala "${IZIN_TEROWONGAN:-0}" && TER_01=1 || TER_01=0
   echo "SANDI_SSH=$SANDI_01"
   echo "JUMLAH_KUNCI=$JUMLAH_KUNCI"
   echo "TEROWONGAN=$TER_01"
+  echo "AKSES_KONSOL=$AKSES_01"
   echo "SIDIK_ED25519=$(sidik "$DATA/kunci/dropbear_ed25519_host_key")"
   echo "SIDIK_RSA=$(sidik "$DATA/kunci/dropbear_rsa_host_key")"
   echo "VERSI=$(vpslite versi 2>/dev/null)"
@@ -166,9 +180,39 @@ nyala "${IZIN_TEROWONGAN:-0}" && TER_01=1 || TER_01=0
 kartu() { env "$@" VPSLITE_LIB="$OPT/dalam" VPSLITE_RUN="$RUN" VPSLITE_BAHASA="$BAHASA" sh "$OPT/dalam/vps" info; }
 kartu NO_COLOR=1 > "$RUN/info.txt" 2>/dev/null
 Y=$'\033[1;33m'; W=$'\033[1;37m'; N=$'\033[0m'
-echo
+# Layar dibersihkan dulu (termasuk riwayat gulir) supaya layar nyala tampil di paling atas, bukan di bawah log nyala.
+printf '\033[H\033[2J\033[3J'
+layar_nyala() {
+  local G=$'\033[1;32m' D=$'\033[2m' J=$'\033[1;38;5;202m' lama ok_lay
+  lama=$(( $(date +%s) - T_MULAI ))
+  echo
+  echo " ${J}▌${N} ${W}${MEREK:-VPS Lite}${N} ${D}·${N} $(pilih "VPS sedang menyala" "VPS is starting")"
+  echo
+  echo " ${G}✓${N} $(pilih "Sistem" "System") ${W}$NAMA_DISTRO${N} $(pilih "siap" "ready")"
+  if [ "$AKSES_01" = 0 ]; then echo " ${G}✓${N} $(pilih "Server SSH aktif" "SSH server running")"
+  else echo " ${G}✓${N} $(pilih "Server SSH aktif di port" "SSH server running on port") ${W}$PORT${N}"; fi
+  kill -0 "$LAYANAN_PID" 2>/dev/null && ok_lay=1 || ok_lay=0
+  if [ "$ok_lay" = 1 ]; then echo " ${G}✓${N} $(pilih "Pengelola layanan berjalan" "Service manager running")"
+  else echo " ${Y}!${N} $(pilih "Pengelola layanan belum berjalan" "Service manager is not running yet")"; fi
+  echo " ${G}✓${N} ${RAM_MB:-?} MB RAM · ${CPU_N:-?} vCPU"
+  echo " ${D}$(pilih "Nyala dalam $lama detik · nyala ke-$NYALA_KE" "Started in $lama s · start #$NYALA_KE")${N}"
+  if [ "$NYALA_KE" = 1 ]; then
+    echo
+    echo " ${W}$(pilih "Selamat datang!" "Welcome!")${N} $(pilih "VPS baru kamu sudah siap dipakai." "Your new VPS is ready.")"
+    if [ "$AKSES_01" = 0 ]; then
+      echo " $(pilih "Akses SSH/SFTP dan sandi root: menu VPS. Pasang aplikasi: menu VPS > Aplikasi." "SSH/SFTP access and the root password: VPS menu. Install apps: VPS menu > Apps.")"
+    else
+      echo " $(pilih "Pasang aplikasi: vps pasang nginx (daftar: vps bantuan)." "Install apps: vps install nginx (list: vps help).")"
+    fi
+  fi
+  echo
+}
+layar_nyala
 kartu VPSLITE_WARNA=1 2>/dev/null
-if [ -n "$SANDI_BARU" ]; then
+if [ -n "$SANDI_BARU" ] && [ "$AKSES_01" = 0 ]; then
+  echo
+  echo " ${Y}$(pilih "Sandi root dibuat" "Root password created")${N} · $(pilih "lihat di menu VPS panel" "see the VPS menu in the panel")"
+elif [ -n "$SANDI_BARU" ]; then
   echo
   echo " ${Y}$(pilih "Sandi root" "Root password"): $SANDI_BARU${N}"
   echo " $(pilih "(catat sekarang; ganti dengan: passwd atau vps sandi)" "(write it down; change it with: passwd or vps password)")"

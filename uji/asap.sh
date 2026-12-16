@@ -105,6 +105,12 @@ echo "$out"
 [ "$(sed -n 2p <<<"$out")" = "$ID" ] || gagal "sistem bukan $ID"
 [ "$(sed -n 3p <<<"$out")" = 42 ] || gagal "perintah tidak jalan"
 grep -q 'ssh root@vps.contoh.test -p 2222' <<<"$(docker logs "$NAMA" 2>&1 | polos)" || gagal "alamat SSH dari peta lokasi tidak tampil"
+# Layar nyala: layar dibersihkan dulu, lalu daftar langkah dan sapaan nyala pertama.
+docker logs "$NAMA" 2>&1 | grep -q $'\033\\[3J' || gagal "layar tidak dibersihkan sebelum kartu"
+nyala=$(docker logs "$NAMA" 2>&1 | polos)
+for t in 'VPS sedang menyala' 'Server SSH aktif di port 2222' 'nyala ke-1' 'Selamat datang'; do
+  grep -q "$t" <<<"$nyala" || gagal "layar nyala tanpa '$t'"
+done
 
 langkah "2. RAM dan CPU sesuai paket"
 # Container diberi 1178 MB seperti Wings (paket 1024 MB + overhead 15%): yang tampil harus angka paket.
@@ -233,6 +239,7 @@ for _ in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Running}}' "$NAMA")" =
 docker start "$NAMA" >/dev/null
 tunggu_siap 2
 [ "$(s 'cat /root/penanda')" = tetap ] || gagal "data hilang sesudah restart"
+grep -q 'nyala ke-2' <<<"$(docker logs "$NAMA" 2>&1 | polos)" || gagal "layar nyala restart tanpa 'nyala ke-2'"
 sleep 3
 [ "$(s 'systemctl is-active detak')" = active ] || gagal "layanan enable tidak nyala sendiri sesudah restart"
 
@@ -266,6 +273,38 @@ s true || gagal "hash rusak mengubah sandi"
 minta_panel "sandi-hash $(openssl passwd -6 'Sandi-Panel-456')" | head -n 1 | grep -qx 0 || gagal "sandi-hash kedua ditolak"
 sleep 4; PW='Sandi-Panel-456'
 s true || gagal "sandi kedua dari panel tidak berlaku"
+
+langkah "10c. AKSES_DI_KONSOL=0: akses SSH dan sandi hanya untuk panel"
+docker rm -f "$NAMA" >/dev/null
+sudo sed -i 's/^root:[^:]*:/root:!:/' "$DIR/rootfs/etc/shadow" && sudo chown "$UIDW:$UIDW" "$DIR/rootfs/etc/shadow"
+jalan -e AKSES_DI_KONSOL=0
+log=$(docker logs "$NAMA" 2>&1 | polos)
+if grep -qE 'ssh root@|user root|Sandi root:' <<<"$log"; then gagal "akses SSH atau sandi tampil di konsol"; fi
+grep -q 'Sandi root dibuat' <<<"$log" || gagal "konsol tanpa petunjuk sandi di menu VPS"
+grep -q 'Server SSH aktif' <<<"$log" && ! grep -q 'SSH aktif di port' <<<"$log" || gagal "layar nyala masih menampilkan port SSH"
+SA="$DIR/.vpslite/run/sandi-awal"
+[ "$(sudo stat -c %a "$SA")" = 600 ] || gagal "sandi-awal tidak ada atau bukan 0600"
+PW=$(sudo sed -n 1p "$SA")
+[ "$(sudo sed -n 2p "$SA")" = "$(sudo cat "$DIR/.vpslite/run/sandi-dari-panel")" ] || gagal "tanda sandi-awal beda dengan sandi-dari-panel"
+[ "$(sudo sed -n 2p "$SA")" = "$(sudo awk -F: '$1=="root"{printf "%s", $2}' "$DIR/rootfs/etc/shadow" | sha256sum | cut -d' ' -f1)" ] || gagal "tanda bukan sha256 hash root"
+sleep 4
+s true || gagal "sandi dari sandi-awal tidak berlaku"
+sudo test -s "$DIR/.vpslite/run/sandi-dari-panel" || gagal "pantau menghapus tanda sandi panel"
+out=$(s 'NO_COLOR=1 vps info')
+echo "$out"
+if grep -qE 'ssh root@|user root' <<<"$out"; then gagal "vps info masih menampilkan akses SSH"; fi
+grep -q 'menu VPS' <<<"$out" || gagal "vps info tanpa petunjuk menu VPS"
+sebelum=$(hash_root)
+s 'NO_COLOR=1 vps sandi' | grep -q 'menu VPS' || gagal "vps sandi tanpa petunjuk menu VPS"
+[ "$sebelum" = "$(hash_root)" ] || gagal "vps sandi mengubah sandi saat akses disembunyikan"
+konsol '!info'
+sleep 2
+if docker logs "$NAMA" 2>&1 | polos | grep -q 'ssh root@'; then gagal "!info menampilkan akses SSH"; fi
+# Kembali seperti langkah 10 (langkah 12 memakai ROOT_PASSWORD).
+minta_panel "sandi-hash $(openssl passwd -6 'Sandi-Panel-456')" | head -n 1 | grep -qx 0 || gagal "sandi-hash pemulihan ditolak"
+jalan -e ROOT_PASSWORD='Sandi-Panel-456' -e SSH_PUBLIC_KEY="$(cat "$KERJA/kunci.pub")"
+PW='Sandi-Panel-456'
+s true || gagal "sandi tidak pulih sesudah 10c"
 
 if [ "$DISTRO" = debian-13 ]; then
   langkah "11. nginx lewat apt: systemctl dari skrip paket"

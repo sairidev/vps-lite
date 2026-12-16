@@ -16,6 +16,7 @@ Semua jalur di bawah relatif terhadap folder server (`/home/container` di dalam 
 | `.vpslite/run/disk-mb` | `vpslite pantau` | disk terpakai (MB), diperbarui tiap 120 detik |
 | `.vpslite/run/detak` | pengelola layanan | detik epoch; pengelola hidup bila ≤ 6 detik lalu |
 | `.vpslite/run/sandi-dari-panel` | pengelola / pantau | sha256 hash root yang dipasang panel |
+| `.vpslite/run/sandi-awal` | `vps-mulai` (hanya bila `AKSES_DI_KONSOL=0`) | sandi root acak pertama untuk diambil panel |
 | `.vpslite/run/aplikasi.kunci` | pengelola | ada selama satu pemasangan/penghapusan aplikasi |
 | `.vpslite/run/layanan/<unit>.status` | pengelola | status layanan |
 | `.vpslite/log/aplikasi-<ID>.log` | pengelola | keluaran pemasangan aplikasi |
@@ -50,6 +51,19 @@ Sesudah `sandi-hash` berhasil, `sandi-dari-panel` berisi sha256 (heksadesimal) d
 `vpslite pantau` menghapus berkas itu begitu hash root di `/etc/shadow` berubah (`passwd`,
 `chpasswd`, `vps sandi`). Panel: bila berkas tidak ada atau isinya tidak sama dengan sha256
 hash yang disimpan, tandai sandi tersimpan "mungkin sudah tidak berlaku".
+
+## Akses hanya di panel (`AKSES_DI_KONSOL=0`)
+
+Variabel egg `AKSES_DI_KONSOL` (bawaan egg `1`; Blueprint vpslite mengubah bawaan egg-nya
+menjadi `0`). Bila `0`:
+
+- Konsol tidak menampilkan alamat SSH/SFTP, port SSH, sidik jari, atau sandi root.
+  `vps info` dan `!info` hanya menunjuk ke menu VPS; `vps sandi` tidak membuat sandi.
+- `info.env` berisi `AKSES_KONSOL=0` (`1` bila tampil; tidak ada di versi lama = tampil).
+- Sandi root acak pertama ditulis ke `.vpslite/run/sandi-awal` (izin 0600): baris 1 sandi,
+  baris 2 tanda (sha256 hash root, sama dengan isi `sandi-dari-panel` yang ikut ditulis).
+  Panel mengambilnya bila tanda masih sama dengan `sandi-dari-panel`, menyimpannya
+  terenkripsi, lalu menghapus `sandi-awal`. Tanda beda = sandi sudah diganti: hapus saja.
 
 ID aplikasi: `nodejs python php nginx mariadb redis` + `APLIKASI_BARU` di `dalam/aplikasi.sh`
 (java golang bun deno rust pm2 composer postgresql adminer phpmyadmin wordpress filebrowser

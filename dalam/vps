@@ -133,9 +133,17 @@ cmd_info() {
   _spek="${_cpu:-?} vCPU · $(ukuran "${_ram:-0}") RAM"
   [ -n "$_dmb" ] && _spek="$_spek · $(ukuran "$_dmb") disk"
   baris_info "$(k "Spesifikasi" "Plan")" "$_spek"
-  if [ -n "$_host" ]; then baris_info "$(k "Alamat" "Address")" "$_host" "IP" "$_ip"
+  # AKSES_KONSOL=0: alamat, SSH/SFTP, dan sandi hanya di menu VPS panel (Blueprint vpslite).
+  _akses=$(baca_env "$_e" AKSES_KONSOL)
+  if [ "$_akses" = 0 ]; then
+    printf '\n %s%s%s\n' "$W_Y" "$(k "Akses root" "Root access")" "$W_N"
+    printf ' %s\n' "$(k "Alamat SSH, SFTP, dan sandi root ada di menu VPS panel." "SSH and SFTP address and the root password are in the VPS menu of the panel.")"
+  fi
+  if [ "$_akses" = 0 ]; then :
+  elif [ -n "$_host" ]; then baris_info "$(k "Alamat" "Address")" "$_host" "IP" "$_ip"
   else baris_info "$(k "Alamat" "Address")" "$(k "lihat tab Network di panel" "see the Network tab in the panel")"; fi
 
+  if [ "$_akses" != 0 ]; then
   printf '\n %s%s%s\n' "$W_Y" "$(k "Akses root" "Root access")" "$W_N"
   printf ' %sSSH %s  ssh root@%s -p %s\n' "$W_D" "$W_N" "$_h" "${_port:-?}"
   printf ' %sSFTP%s  %s · port %s · user root\n' "$W_D" "$W_N" "$_h" "${_port:-?}"
@@ -144,9 +152,10 @@ cmd_info() {
   elif [ "${_kunci:-0}" -gt 0 ]; then _m=$(k "Masuk dengan sandi root atau kunci SSH ($_jk)" "Log in with the root password or an SSH key ($_jk)")
   else _m=$(k "Masuk dengan sandi root (sandi baru: vps sandi)" "Log in with the root password (new password: vps password)"); fi
   printf ' %s\n' "$_m"
+  fi
   [ -n "$_pt" ] && printf '\n %s%s%s  %s\n' "$W_Y" "$(k "Port aplikasi" "App ports")" "$W_N" "$_pt"
 
-  if [ "${1:-}" = --lengkap ] || [ "${1:-}" = --full ]; then
+  if { [ "${1:-}" = --lengkap ] || [ "${1:-}" = --full ]; } && [ "$_akses" != 0 ]; then
     printf '\n %s%s%s\n' "$W_Y" "$(k "Sidik jari server" "Server fingerprints")" "$W_N"
     _s=$(baca_env "$_e" SIDIK_ED25519); [ -n "$_s" ] && printf ' %sED25519%s %s\n' "$W_D" "$W_N" "$_s"
     _s=$(baca_env "$_e" SIDIK_RSA); [ -n "$_s" ] && printf ' %sRSA    %s %s\n' "$W_D" "$W_N" "$_s"
@@ -155,7 +164,8 @@ cmd_info() {
     _s=$(baca_env "$_e" VERSI); [ -n "$_s" ] && printf ' %s%s%s %s\n' "$W_D" "$(k "Versi" "Version")" "$W_N" "$_s"
   fi
   printf '%s%s%s\n' "$W_D" "$(garis 50)" "$W_N"
-  printf ' %s%s%s  %s%s\n' "$W_D" "$(k "Bantuan" "Help")" "$W_N" "${_pd:+$_pd · }" "$(k "vps bantuan · vps sandi" "vps help · vps password")"
+  if [ "$_akses" = 0 ]; then _bt=$(k "vps bantuan" "vps help"); else _bt=$(k "vps bantuan · vps sandi" "vps help · vps password"); fi
+  printf ' %s%s%s  %s%s\n' "$W_D" "$(k "Bantuan" "Help")" "$W_N" "${_pd:+$_pd · }" "$_bt"
 }
 
 cmd_status() {
@@ -261,6 +271,13 @@ daftar_layanan() {
 }
 
 cmd_sandi() {
+  if [ "$(baca_env "$VR/info.env" AKSES_KONSOL)" = 0 ]; then
+    pilih "Sandi root dibuat dan dilihat di menu VPS panel (Ringkasan > Sandi root).
+Sandi sendiri: jalankan passwd lewat SSH." \
+          "The root password is made and shown in the VPS menu of the panel.
+Your own password: run passwd over SSH."
+    return 0
+  fi
   perlu_pengelola
   _pw=$(minta sandi) || { galat "Gagal membuat sandi." "Could not make a password."; exit 1; }
   pilih "Sandi root baru: $_pw

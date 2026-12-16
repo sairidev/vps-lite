@@ -140,6 +140,16 @@
             "field_type": "text"
         },
         {
+            "name": "Tampilkan akses SSH di konsol",
+            "description": "1 = alamat SSH/SFTP dan sandi root acak pertama tampil di konsol, 0 = hanya di menu VPS panel (Blueprint vpslite mengubah bawaannya menjadi 0).",
+            "env_variable": "AKSES_DI_KONSOL",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
             "name": "Alamat SSH (admin)",
             "description": "Alamat yang ditampilkan di banner. Isi satu domain (ssh.contoh.com), atau peta lokasi=domain dipisah koma (kc=kc.contoh.com,jkt=jkt.contoh.com; lokasi = kode lokasi node di panel). Kosong = IP publik node dicari otomatis.",
             "env_variable": "ALAMAT_SSH",
