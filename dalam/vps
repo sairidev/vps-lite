@@ -82,33 +82,104 @@ cmd_info() {
   if [ -r "$VR/info.txt" ]; then cat "$VR/info.txt"; else pilih "Info belum siap." "Info is not ready yet."; fi
 }
 
+# gb MB -> "0,6" (id) / "0.6" (en)
+gb() { awk -v m="${1:-0}" -v en="$BAHASA" 'BEGIN { s = sprintf("%.1f", m / 1024); if (en != "en") sub(/\./, ",", s); print s }'; }
+
 cmd_status() {
   _os="?"; [ -r /etc/os-release ] && _os=$(. /etc/os-release; echo "${PRETTY_NAME:-$NAME}")
   _tot=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
   _sedia=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+  _pakai=$((_tot - _sedia))
   _cpu=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
-  _disk=$(timeout 20 du -sxh / 2>/dev/null | cut -f1)
-  _mulai=$(cat "$VR/mulai" 2>/dev/null); _now=$(date +%s); _up=""
-  if [ -n "$_mulai" ]; then
-    _s=$((_now - _mulai)); _up="$((_s / 86400))d $((_s % 86400 / 3600))h $((_s % 3600 / 60))m"
-  fi
+  _pcpu=$(persen_cpu)
+  _dmb=$(tr -dc 0-9 < "$VR/disk-mb" 2>/dev/null)
+  _dmax=$(baca_env "$VR/panel.env" DISK_MB | tr -dc 0-9)
+  _mulai=$(cat "$VR/mulai" 2>/dev/null); _up=""
+  [ -n "$_mulai" ] && _up=$(lama_waktu $(( $(date +%s) - _mulai )))
   _akt=0; _gagal=0
   for _f in "$VR"/layanan/*.status; do
     [ -f "$_f" ] || continue
     case "$(sed -n 's/^keadaan=//p' "$_f")" in active) _akt=$((_akt + 1)) ;; failed) _gagal=$((_gagal + 1)) ;; esac
   done
-  pilih "Sistem   : $_os
-RAM      : $((_tot - _sedia)) MB terpakai dari $_tot MB
-CPU      : ${_cpu:-?} inti
-Disk     : ${_disk:-?} terpakai
-Menyala  : ${_up:-?}
-Layanan  : $_akt jalan, $_gagal gagal  (vps layanan daftar)" \
-"System   : $_os
-RAM      : $((_tot - _sedia)) MB used of $_tot MB
-CPU      : ${_cpu:-?} cores
-Disk     : ${_disk:-?} used
-Uptime   : ${_up:-?}
-Services : $_akt running, $_gagal failed  (vps service list)"
+  kotak_atas "VPS Lite"
+  kotak_baris "$W_B$_os$W_N${_up:+ · $(k "menyala" "up") $_up}"
+  kotak_baris "${W_Y}RAM ${W_N} $(batang "$_pakai" "$_tot") $_pakai / $_tot MB"
+  kotak_baris "${W_Y}CPU ${W_N} ${_cpu:-?} $(k "inti" "cores") · ${_pcpu:-0}%"
+  if [ -n "$_dmb" ] && [ -n "$_dmax" ] && [ "$_dmax" -gt 0 ]; then
+    kotak_baris "${W_Y}Disk${W_N} $(batang "$_dmb" "$_dmax") $(gb "$_dmb") / $(gb "$_dmax") GB"
+  elif [ -n "$_dmb" ]; then
+    kotak_baris "${W_Y}Disk${W_N} $(gb "$_dmb") GB $(k "terpakai" "used")"
+  fi
+  kotak_baris "$W_G● $_akt $(k "layanan jalan" "services running")$W_N  $W_D○ $_gagal $(k "gagal" "failed")$W_N"
+  kotak_bawah
+}
+
+# vps tanpa argumen: status lalu perintah utama.
+cmd_ringkas() {
+  cmd_status
+  kelompok "$(k "Masuk" "Login")"
+  printf '  vps info   vps sandi\n'
+  kelompok "$(k "Sistem" "System")"
+  printf '  vps distro   vps pasang-ulang %sDISTRO%s   vps cadangan\n' "$W_D" "$W_N"
+  abu "$(k "Aplikasi dan layanan: vps aplikasi · vps layanan · bantuan: vps bantuan" "Apps and services: vps apps · vps service · help: vps help")"
+}
+
+# aplikasi_terpasang -> id aplikasi katalog yang ada di sistem (satu per baris)
+aplikasi_terpasang() {
+  for _a in $APLIKASI_ADA; do
+    case "$_a" in
+      nodejs) command -v node >/dev/null 2>&1 && echo nodejs ;;
+      python) command -v python3 >/dev/null 2>&1 && echo python ;;
+      php) { command -v php >/dev/null 2>&1 || ls /usr/sbin/php-fpm* >/dev/null 2>&1; } && echo php ;;
+      nginx) command -v nginx >/dev/null 2>&1 && echo nginx ;;
+      mariadb) { command -v mariadbd >/dev/null 2>&1 || command -v mysqld >/dev/null 2>&1; } && echo mariadb ;;
+      redis) { command -v redis-server >/dev/null 2>&1 || command -v valkey-server >/dev/null 2>&1; } && echo redis ;;
+    esac
+  done
+}
+
+cmd_aplikasi() {
+  _ada=$(aplikasi_terpasang | tr '\n' ' '); _ada=${_ada% }
+  kotak_atas "$(k "Aplikasi" "Apps")"
+  if [ -n "$_ada" ]; then kotak_baris "$(k "Terpasang" "Installed"): $W_G$_ada$W_N"
+  else kotak_baris "$(k "Belum ada aplikasi terpasang." "No apps installed yet.")"; fi
+  kotak_bawah
+  kelompok "$(k "Bisa dipasang" "Available")"
+  printf '  %s\n' "$APLIKASI_ADA"
+  kelompok "$(k "Perintah" "Command")"
+  baris_cmd "vps pasang NAMA" "$(k "pasang aplikasi" "install an app")"
+  abu "$(k "Lebih mudah: panel › VPS › Aplikasi" "Easier: panel › VPS › Apps")"
+}
+
+# Daftar layanan untuk manusia (bukan tabel systemctl).
+daftar_layanan() {
+  kotak_atas "$(k "Layanan" "Services")"
+  _n=0; _now=$(date +%s)
+  for _f in "$VR"/layanan/*.status; do
+    [ -f "$_f" ] || continue
+    _u=${_f##*/}; _u=${_u%.status}; _u=${_u%.service}
+    _kd=$(sed -n 's/^keadaan=//p' "$_f"); _sj=$(sed -n 's/^sejak=//p' "$_f" | tr -dc 0-9)
+    case "$_kd" in
+      active) _w=$W_G; _t=$(k "jalan" "running") ;;
+      failed) _w=$W_R; _t=$(k "gagal" "failed") ;;
+      activating|reloading) _w=$W_Y; _t=$(k "menyala" "starting") ;;
+      *) _w=$W_D; _t=$(k "mati" "stopped") ;;
+    esac
+    _lm=""; [ -n "$_sj" ] && _lm="$(k "sejak" "for") $(lama_waktu $((_now - _sj)))"
+    kotak_baris "$(printf '%s●%s %-20s %-9s %s' "$_w" "$W_N" "$_u" "$_t" "$_lm")"
+    _n=$((_n + 1))
+  done
+  [ "$_n" = 0 ] && kotak_baris "$(k "Belum ada layanan." "No services yet.")"
+  kotak_bawah
+  if [ "$_n" = 0 ]; then
+    abu "$(k "Tambah: vps layanan tambah NAMA -- PERINTAH" "Add: vps service add NAME -- COMMAND")"
+    abu "$(k "atau pasang aplikasi dari panel › VPS › Aplikasi." "or install an app from panel › VPS › Apps.")"
+  fi
+  kelompok "$(k "Perintah" "Commands")"
+  baris_cmd "vps layanan tambah NAMA [--dir FOLDER] -- PERINTAH" ""
+  baris_cmd "vps layanan hapus NAMA" "$(k "hentikan dan hapus" "stop and remove")"
+  baris_cmd "vps layanan log NAMA [-f]" "$(k "log layanan" "service log")"
+  abu "$(k "systemctl dan journalctl juga bisa dipakai." "systemctl and journalctl work too.")"
 }
 
 cmd_sandi() {
@@ -314,7 +385,7 @@ EOF
       /usr/local/bin/systemctl disable -q --now "$_n"
       rm -f "$_u"
       pilih "Layanan $_n dihapus." "Service $_n removed." ;;
-    daftar|list|ls) /usr/local/bin/systemctl list-units --all ;;
+    daftar|list|ls) daftar_layanan ;;
     log|logs)
       _n=${1:-}; [ -n "$_n" ] || { galat "Nama layanan belum diisi." "Service name missing."; exit 1; }
       shift; exec /usr/local/bin/journalctl -u "$_n" -n 50 "$@" ;;
@@ -325,15 +396,17 @@ EOF
 # --help / -h / bantuan sesudah nama perintah: bantuan saja, tanpa aksi.
 case "${2:-}" in -h|--help|bantuan|help) bantuan_perintah "$1"; exit 0 ;; esac
 
-case "${1:-bantuan}" in
+case "${1:-}" in
+  '') cmd_ringkas ;;
   -h|--help|bantuan|help) bantuan_perintah "${2:-}" ;;
   info) cmd_info ;;
   status) cmd_status ;;
+  aplikasi|apps|app) cmd_aplikasi ;;
   sandi|password|passwd) cmd_sandi ;;
   distro|distros) cmd_distro ;;
   pasang-ulang|reinstall) shift; cmd_pasang_ulang "$@" ;;
   cadangan|backup|backups) shift; cmd_cadangan "$@" ;;
   pasang|install) shift; cmd_pasang "$@" ;;
   layanan|service|services) shift; cmd_layanan "$@" ;;
-  *) bantuan ;;
+  *) galat "Perintah '$1' tidak dikenal." "Unknown command '$1'."; bantuan; exit 1 ;;
 esac

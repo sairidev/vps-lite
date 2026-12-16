@@ -25,6 +25,43 @@ kelompok() { printf '%s%s%s\n' "$W_Y" "$1" "$W_N"; }
 baris_cmd() { printf '  %-22s %s%s%s\n' "$1" "$W_D" "$2" "$W_N"; }
 abu() { printf '%s%s%s\n' "$W_D" "$1" "$W_N"; }
 
+# batang PAKAI TOTAL LEBAR -> ██░░ (hijau terisi, abu sisa)
+batang() {
+  _l=${3:-18}; _isi=0
+  [ "${2:-0}" -gt 0 ] 2>/dev/null && _isi=$(( ${1:-0} * _l / $2 ))
+  [ "$_isi" -gt "$_l" ] && _isi=$_l
+  [ "$_isi" -lt 1 ] && [ "${1:-0}" -gt 0 ] && _isi=1
+  _a=""; _i=0; while [ "$_i" -lt "$_isi" ]; do _a="$_a█"; _i=$((_i + 1)); done
+  _b=""; while [ "$_i" -lt "$_l" ]; do _b="$_b░"; _i=$((_i + 1)); done
+  printf '%s%s%s%s%s' "$W_G" "$_a" "$W_D" "$_b" "$W_N"
+}
+
+# lama_waktu DETIK -> "2j 14m" / "2h 14m"
+lama_waktu() {
+  _s=${1:-0}; _h=$((_s / 86400)); _j=$((_s % 86400 / 3600)); _m=$((_s % 3600 / 60))
+  _sj=j; [ "$BAHASA" = en ] && _sj=h
+  if [ "$_h" -gt 0 ]; then printf '%sd %s%s' "$_h" "$_j" "$_sj"
+  elif [ "$_j" -gt 0 ]; then printf '%s%s %sm' "$_j" "$_sj" "$_m"
+  else printf '%sm' "$_m"; fi
+}
+
+# baca_env BERKAS KUNCI: nilai dari berkas KUNCI=nilai yang ditulis pihak lain (panel).
+# Tidak pernah di-source/eval; nilai dipotong 200 karakter dan dibersihkan.
+baca_env() {
+  [ -r "$1" ] || return 1
+  _v=$(grep -m 1 "^$2=" "$1" 2>/dev/null) || return 1
+  _v=${_v#*=}
+  printf '%s' "$_v" | tr -cd 'A-Za-z0-9 ._:/,@+-' | cut -c1-200
+}
+
+# persen_cpu: pemakaian CPU paket (0-100) dari /proc/stat palsu, cuplikan 0,5 detik.
+persen_cpu() {
+  _a=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5}' /proc/stat 2>/dev/null)
+  sleep 0.5 2>/dev/null || sleep 1
+  _b=$(awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5}' /proc/stat 2>/dev/null)
+  printf '%s %s\n' "$_a" "$_b" | awk '{ dt=$3-$1; di=$4-$2; if (dt <= 0) { print 0; exit } p=int((dt-di)*100/dt+0.5); if (p<0) p=0; if (p>100) p=100; print p }'
+}
+
 normal() {
   case "$1" in
     *.service|*.target|*.socket|*.timer|*.mount|*.path|*.slice|*.scope|*.device|*.swap) printf '%s\n' "$1" ;;

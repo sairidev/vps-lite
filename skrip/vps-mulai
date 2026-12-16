@@ -64,7 +64,8 @@ done
 PANTAU_ARGS=(--memori-mb "${SERVER_MEMORY:-0}")
 nyala "${SANDI_SSH:-1}" || PANTAU_ARGS+=(--sandi=false)
 vpslite pantau "${PANTAU_ARGS[@]}" --sekali >/dev/null 2>&1
-mulai_pantau() { vpslite pantau "${PANTAU_ARGS[@]}" >> "$DATA/log/pantau.log" 2>&1 < /dev/null & PANTAU_PID=$!; }
+# Disk terpakai dihitung pantau di latar (tidak di --sekali supaya mulai tetap cepat).
+mulai_pantau() { vpslite pantau "${PANTAU_ARGS[@]}" --disk-akar "$VPS_HOME" --disk-keluar "$RUN/disk-mb" >>"$DATA/log/pantau.log" 2>&1 < /dev/null & PANTAU_PID=$!; }
 mulai_pantau
 
 DB_ARGS=(-F -E -p "0.0.0.0:$PORT" -P "$TMPV/dropbear.pid" -K 30 -T 5)
