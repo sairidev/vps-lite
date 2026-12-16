@@ -2,6 +2,16 @@
 # systemctl tiruan VPS Lite. Layanan dijalankan pengelola layanan VPS Lite, bukan systemd.
 . /usr/local/lib/vpslite/umum.sh
 
+# Di distro systemd, runlevel/reboot/poweroff/halt/shutdown adalah symlink ke systemctl.
+# invoke-rc.d (apt) memanggil runlevel dan memecah jawabannya per kata, jadi harus satu baris rapi.
+case "${0##*/}" in
+  runlevel) echo "N 3"; exit 0 ;;
+  reboot|poweroff|halt|shutdown|telinit)
+    pilih "VPS Lite tidak bisa ${0##*/} dari dalam. Pakai tombol Restart/Stop di panel." \
+          "VPS Lite cannot ${0##*/} from inside. Use the Restart/Stop button in the panel."
+    exit 1 ;;
+esac
+
 TENANG=0; SEKARANG=0; NILAI=0; SEMUA=0; PROP=""; PERINTAH=""; NAMA=""
 while [ $# -gt 0 ]; do
   case "$1" in

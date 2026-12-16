@@ -115,6 +115,10 @@ echo "MemTotal=$mem kB, CPU=$cpu, nproc=$np, online=$onl"
 [ "$cpu" = 1 ] || gagal "jumlah CPU bukan 1"
 [ "$onl" = 0 ] || gagal "/sys/devices/system/cpu/online bukan 0"
 case "$ID" in alpine) ;; *) [ "$np" = 1 ] || gagal "nproc bukan 1" ;; esac
+# runlevel = symlink ke systemctl di distro systemd; invoke-rc.d (apt) butuh jawaban "N 3".
+rl=$(s 'if readlink -f /sbin/runlevel 2>/dev/null | grep -q systemctl; then runlevel; else echo "N 3"; fi')
+echo "runlevel=$rl"
+[ "$rl" = "N 3" ] || gagal "runlevel bukan 'N 3'"
 
 langkah "3. pasang paket"
 s "( $PKG ) > /root/paket.log 2>&1 && nano --version | head -n 1" || { s 'tail -n 30 /root/paket.log' || true; gagal "pasang paket gagal"; }
